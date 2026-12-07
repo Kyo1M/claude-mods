@@ -2,9 +2,12 @@
 """Gemini API をレビュアー(review)と相談役(ask)として呼ぶ。
 
 使い方:
-  gemini.py review --request <依頼ファイル> [--model neon|carbon|<ID>] [--compare]
-  gemini.py ask    --request <依頼ファイル> [--model neon|carbon|<ID>] [--compare]
+  gemini.py review --request <依頼ファイル> [--model neon|carbon] [--compare]
+  gemini.py ask    --request <依頼ファイル> [--model neon|carbon] [--compare]
   gemini.py usage  [--month YYYY-MM]
+
+依頼ファイルに並べたファイルの中身は Google の Gemini API(トークン数を数える countTokens と、
+生成の generateContent)に送られる。リポジトリが外部に出してよい範囲を決めているときは、それに従って選ぶ。
 
 設計: docs/superpowers/specs/2026-12-07-gemini-design.md
 """
@@ -13,9 +16,11 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import http.client
 import json
 import os
 import pathlib
+import secrets
 import socket
 import subprocess
 import sys
@@ -30,7 +35,10 @@ PRICES = {"gemini-4-neon": (3.0, 15.0), "gemini-4-carbon": (4.0, 20.0)}
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_KEYCHAIN_SERVICE = "gemini-api-key"
 DEFAULT_MAX_INPUT_TOKENS = 200_000
-DEFAULT_TIMEOUT = 540
+# エージェントの Bash の上限 600 秒より先に終わるよう、
+# キーチェーン 10 秒 + countTokens 30 秒 + 生成 480 秒 に収める
+DEFAULT_TIMEOUT = 480
+COUNT_TIMEOUT = 30
 
 EXIT_INPUT, EXIT_API, EXIT_TIMEOUT = 2, 3, 4
 
@@ -57,11 +65,12 @@ class InputError(Exception):
 
 
 class ApiError(Exception):
-    """API の失敗(終了コード 3)。"""
+    """API の失敗(終了コード 3)。usage は応答から読めたトークン数。"""
 
-    def __init__(self, message: str, status: str):
+    def __init__(self, message: str, status: str, usage: dict | None = None):
         super().__init__(message)
         self.status = status
+        self.usage = usage
 
 
 class Timeout(Exception):
@@ -70,10 +79,21 @@ class Timeout(Exception):
 
 # ---- 依頼ファイルと材料 ----------------------------------------------------
 
-def parse_request(text: str) -> tuple[list[str], str | None, str]:
-    """front matter の files・git_diff と本文を取り出す。"""
+def _value(s: str) -> str:
+    """front matter の値から、引用符と、引用符の外の「 #」以降のコメントを除く。"""
+    s = s.strip()
+    if s[:1] in ("'", '"'):
+        end = s.find(s[0], 1)
+        if end == -1:
+            raise InputError(f"front matter の引用符が閉じていません: {s}")
+        return s[1:end]
+    return s.split(" #", 1)[0].strip()
+
+
+def parse_request(text: str) -> tuple[str | None, list[str], str | None, str]:
+    """front matter の root・files・git_diff と本文を取り出す。"""
+    root = git_diff = None
     files: list[str] = []
-    git_diff = None
     body = text
     lines = text.splitlines()
     if lines and lines[0].strip() == "---":
@@ -83,39 +103,36 @@ def parse_request(text: str) -> tuple[list[str], str | None, str]:
             raise InputError("依頼ファイルの front matter が --- で閉じていません")
         key = None
         for raw in lines[1:end]:
-            line = raw.split(" #", 1)[0].rstrip()
-            if not line.strip():
+            if not raw.strip() or raw.lstrip().startswith("#"):
                 continue
-            if line.startswith((" ", "\t")) and line.strip().startswith("- "):
+            if raw.startswith((" ", "\t")) and raw.strip().startswith("- "):
                 if key != "files":
                     raise InputError(f"front matter の箇条書きは files の下にだけ書けます: {raw}")
-                files.append(_unquote(line.strip()[2:].strip()))
+                files.append(_value(raw.strip()[2:]))
                 continue
-            name, sep, value = line.partition(":")
+            name, sep, rest = raw.partition(":")
             if not sep:
                 raise InputError(f"front matter の行が読めません: {raw}")
-            key, value = name.strip(), value.strip()
+            key, value = name.strip(), _value(rest)
             if key == "files":
                 if value and value != "[]":
                     raise InputError("files は 1 行に 1 つずつ「  - パス」で書いてください")
+            elif key == "root":
+                root = value or None
             elif key == "git_diff":
-                git_diff = _unquote(value) or None
+                git_diff = value or None
             else:
-                raise InputError(f"front matter に知らないキーがあります: {key}(files・git_diff だけ)")
+                raise InputError(f"front matter に知らないキーがあります: {key}(root・files・git_diff だけ)")
         body = "\n".join(lines[end + 1:])
     body = body.strip()
     if not body:
         raise InputError("依頼ファイルの本文(依頼の中身)が空です")
-    return files, git_diff, body
-
-
-def _unquote(s: str) -> str:
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        return s[1:-1]
-    return s
+    return root, files, git_diff, body
 
 
 def read_text_file(path: pathlib.Path) -> str:
+    if path.is_dir():
+        raise InputError(f"files にフォルダが入っています: {path}(ファイルを 1 つずつ書いてください)")
     try:
         data = path.read_bytes()
     except OSError as e:
@@ -132,14 +149,15 @@ def numbered(text: str) -> str:
     return "\n".join(f"{i}: {line}" for i, line in enumerate(text.splitlines(), 1))
 
 
-def run_git_diff(spec: str, cwd: pathlib.Path) -> str:
+def run_git_diff(spec: str, root: pathlib.Path) -> str:
+    base = ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv"]
     if spec == "staged":
-        args = ["git", "diff", "--staged"]
+        args = base + ["--staged"]
     elif spec.startswith("-"):
         raise InputError(f"git_diff の指定が読めません: {spec}")
     else:
-        args = ["git", "diff", spec]
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+        args = base + [spec]
+    r = subprocess.run(args, cwd=root, capture_output=True, text=True)
     if r.returncode != 0:
         raise InputError(f"git diff が失敗しました({spec}): {r.stderr.strip()}")
     if not r.stdout.strip():
@@ -147,21 +165,32 @@ def run_git_diff(spec: str, cwd: pathlib.Path) -> str:
     return r.stdout
 
 
-def build_parts(request_path: pathlib.Path, cwd: pathlib.Path) -> list[tuple[str, str]]:
+def resolve_root(root: str | None, files: list[str], git_diff: str | None) -> pathlib.Path | None:
+    """相対パスと git diff の基準のフォルダ。実行したフォルダには頼らない。"""
+    if root is None:
+        if git_diff or any(not pathlib.Path(f).expanduser().is_absolute() for f in files):
+            raise InputError("相対パスか git_diff を使うときは、front matter の root に"
+                             "作業中のリポジトリの絶対パスを書いてください")
+        return None
+    r = pathlib.Path(root).expanduser()
+    if not r.is_absolute() or not r.is_dir():
+        raise InputError(f"root は存在するフォルダの絶対パスにしてください: {root}")
+    return r
+
+
+def build_parts(request_path: pathlib.Path) -> tuple[list[tuple[str, str]], pathlib.Path | None]:
     """送る本文の部品を (ラベル, 中身) で返す。最初は依頼の本文。"""
-    files, git_diff, body = parse_request(read_text_file(request_path))
+    root_s, files, git_diff, body = parse_request(read_text_file(request_path))
+    root = resolve_root(root_s, files, git_diff)
     parts = [("request", f"<request>\n{body}\n</request>")]
     for f in files:
         p = pathlib.Path(f).expanduser()
-        p = p if p.is_absolute() else cwd / p
-        if p.is_dir():
-            raise InputError(f"files にフォルダが入っています: {f}(ファイルを 1 つずつ書いてください)")
-        text = read_text_file(p)
-        parts.append((f, f'<file path="{f}">\n{numbered(text)}\n</file>'))
+        p = p if p.is_absolute() else root / p
+        parts.append((str(p), f'<file path="{f}">\n{numbered(read_text_file(p))}\n</file>'))
     if git_diff:
-        diff = run_git_diff(git_diff, cwd)
-        parts.append((f"git diff {git_diff}", f'<git_diff spec="{git_diff}">\n{diff}\n</git_diff>'))
-    return parts
+        diff = run_git_diff(git_diff, root)
+        parts.append((f"git diff {git_diff}({root})", f'<git_diff spec="{git_diff}">\n{diff}\n</git_diff>'))
+    return parts, root
 
 
 # ---- API ------------------------------------------------------------------
@@ -176,7 +205,7 @@ def read_key(service: str) -> str:
     if r.returncode != 0 or not r.stdout.strip():
         raise InputError(
             f"キーチェーンにキーがありません(サービス名 {service}、アカウント名 api-key)。"
-            "README の「キーの登録」を参照してください")
+            "README の「gemini のキーの登録と使い方」を参照してください")
     return r.stdout.strip()
 
 
@@ -202,12 +231,28 @@ def post(url: str, key: str, payload: dict, timeout: float) -> dict:
         if isinstance(e.reason, (socket.timeout, TimeoutError)):
             raise Timeout(f"{timeout:.0f} 秒で応答がありませんでした")
         raise ApiError(f"接続できませんでした: {e.reason}", "network")
+    except ValueError as e:
+        raise ApiError(f"応答が JSON として読めませんでした: {e}", "bad_response")
+    except (OSError, http.client.HTTPException) as e:
+        raise ApiError(f"接続が切れました: {e!r}", "network")
 
 
-def count_tokens(model: str, key: str, text: str, timeout: float = 60) -> int:
+def count_tokens(model: str, key: str, text: str) -> int:
     d = post(f"{API_BASE}/{model}:countTokens", key,
-             {"contents": [{"role": "user", "parts": [{"text": text}]}]}, timeout)
+             {"contents": [{"role": "user", "parts": [{"text": text}]}]}, COUNT_TIMEOUT)
     return int(d.get("totalTokens", 0))
+
+
+def read_usage(d: dict) -> dict:
+    u = d.get("usageMetadata") or {}
+    thoughts = int(u.get("thoughtsTokenCount", 0))
+    return {
+        "prompt_tokens": int(u.get("promptTokenCount", 0)),
+        # 思考のトークンは candidatesTokenCount に含まれず別に返る。どちらも出力の単価
+        "output_tokens": int(u.get("candidatesTokenCount", 0)) + thoughts,
+        "thoughts_tokens": thoughts,
+        "cached_tokens": int(u.get("cachedContentTokenCount", 0)),
+    }
 
 
 def extract_text(d: dict) -> str:
@@ -226,31 +271,29 @@ def extract_text(d: dict) -> str:
 
 
 def cost(model: str, prompt_tokens: int, output_tokens: int) -> float:
-    pin, pout = PRICES.get(model, (0.0, 0.0))
+    pin, pout = PRICES[model]
     return (prompt_tokens * pin + output_tokens * pout) / 1e6
 
 
 class ApiBackend:
+    """モデルを呼ぶ部分。agy -p に切り替えるときは、同じ generate を持つ別のクラスを足す。"""
     name = "api"
 
     def __init__(self, key: str, timeout: float):
         self.key, self.timeout = key, timeout
 
     def generate(self, model: str, system: str, text: str) -> dict:
-        """戻り値: text・prompt_tokens・output_tokens・thoughts_tokens・cached_tokens"""
+        """戻り値: text と read_usage の項目。本文が無いときは usage を載せた ApiError。"""
         d = post(f"{API_BASE}/{model}:generateContent", self.key, {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": text}]}],
         }, self.timeout)
-        u = d.get("usageMetadata", {})
-        thoughts = int(u.get("thoughtsTokenCount", 0))
-        return {
-            "text": extract_text(d),
-            "prompt_tokens": int(u.get("promptTokenCount", 0)),
-            "output_tokens": int(u.get("candidatesTokenCount", 0)) + thoughts,
-            "thoughts_tokens": thoughts,
-            "cached_tokens": int(u.get("cachedContentTokenCount", 0)),
-        }
+        usage = read_usage(d)
+        try:
+            return {"text": extract_text(d), **usage}
+        except ApiError as e:
+            e.usage = usage
+            raise
 
 
 # ---- 記録 -----------------------------------------------------------------
@@ -280,126 +323,156 @@ def load_usage() -> list[dict]:
     return out
 
 
-def month_total(month: str) -> float:
-    return sum(r.get("est_usd", 0) for r in load_usage() if r.get("ts", "").startswith(month))
+def month_total(month: str) -> tuple[float, int]:
+    """(概算の合計, 費用が不明な回数)"""
+    recs = [r for r in load_usage() if r.get("ts", "").startswith(month)]
+    return (sum(r.get("est_usd") or 0 for r in recs),
+            sum(1 for r in recs if r.get("est_usd") is None))
 
 
-def write_result(mode: str, model: str, stamp: str, text: str, cost_line: str) -> pathlib.Path:
+def write_result(mode: str, model: str, stamp: str, text: str) -> pathlib.Path:
     d = state_dir() / "results"
     d.mkdir(parents=True, exist_ok=True)
-    p = d / f"{stamp}-{mode}-{model}.md"
-    p.write_text(f"{text.rstrip()}\n\n---\n{cost_line}\n", encoding="utf-8")
-    return p
+    while True:
+        p = d / f"{stamp}-{secrets.token_hex(3)}-{mode}-{model}.md"
+        try:
+            with open(p, "x", encoding="utf-8") as f:
+                f.write(text.rstrip() + "\n")
+            return p
+        except FileExistsError:
+            continue
 
 
 # ---- コマンド -------------------------------------------------------------
 
 def resolve_model(name: str) -> str:
-    return MODEL_ALIASES.get(name, name)
+    model = MODEL_ALIASES.get(name, name)
+    if model not in PRICES:
+        raise InputError(f"知らないモデルです: {name}(neon・carbon か {'・'.join(PRICES)})")
+    return model
 
 
 def call_one(backend, mode: str, model: str, text: str, cwd: pathlib.Path, now: dt.datetime) -> dict:
+    """1 つのモデルを呼び、記録し、成功なら結果のファイルを書く。例外は外に出さない。"""
     t0 = time.monotonic()
     rec = {"ts": now.isoformat(timespec="seconds"), "mode": mode, "cwd": str(cwd),
-           "backend": backend.name, "model": model, "prompt_tokens": 0, "output_tokens": 0,
-           "thoughts_tokens": 0, "cached_tokens": 0, "est_usd": 0.0, "seconds": 0.0}
+           "backend": backend.name, "model": model, "prompt_tokens": None, "output_tokens": None,
+           "thoughts_tokens": None, "cached_tokens": None, "est_usd": None}
+    text_out = None
     try:
         r = backend.generate(model, SYSTEM_PROMPTS[mode], text)
-    except (ApiError, Timeout) as e:
-        rec.update(seconds=round(time.monotonic() - t0, 1),
-                   status=e.status if isinstance(e, ApiError) else "timeout", error=str(e))
-        append_usage(rec)
-        return rec
-    rec.update({k: r[k] for k in ("prompt_tokens", "output_tokens", "thoughts_tokens", "cached_tokens")},
-               est_usd=round(cost(model, r["prompt_tokens"], r["output_tokens"]), 6),
-               seconds=round(time.monotonic() - t0, 1), status="ok", text=r["text"])
-    append_usage({k: v for k, v in rec.items() if k != "text"})
+        text_out = r.pop("text")
+        rec.update(r, status="ok")
+    except ApiError as e:
+        rec.update(e.usage or {}, status=e.status, error=str(e))
+    except Timeout as e:
+        # クライアントで切っても、サーバーでは処理が続いて課金されることがあるので費用は不明とする
+        rec.update(status="timeout", error=str(e))
+    except Exception as e:  # 想定外の失敗でも、ほかのモデルの結果を消さない
+        rec.update(status="error", error=repr(e))
+    if rec["prompt_tokens"] is not None:
+        rec["est_usd"] = round(cost(model, rec["prompt_tokens"], rec["output_tokens"]), 6)
+    elif rec["status"].startswith("http_"):
+        rec["est_usd"] = 0.0  # HTTP のエラーでは生成されていない
+    rec["seconds"] = round(time.monotonic() - t0, 1)
+    append_usage(rec)
+    if text_out is not None:
+        rec["path"] = write_result(mode, model, now.strftime("%Y%m%d-%H%M%S"), text_out)
     return rec
 
 
-def cost_line(rec: dict, month_usd: float) -> str:
-    return (f"[gemini] {rec['mode']} {rec['model']} in={rec['prompt_tokens']:,} "
-            f"out={rec['output_tokens']:,}(思考 {rec['thoughts_tokens']:,}) "
-            f"概算=${rec['est_usd']:.3f} 今月=${month_usd:.2f} 時間={rec['seconds']:.0f}s")
+def fmt_tokens(n) -> str:
+    return "?" if n is None else f"{n:,}"
+
+
+def cost_line(rec: dict, month: tuple[float, int]) -> str:
+    est = "不明" if rec["est_usd"] is None else f"${rec['est_usd']:.3f}"
+    unknown = f"(ほかに費用不明 {month[1]} 回)" if month[1] else ""
+    return (f"[gemini] {rec['mode']} {rec['model']} in={fmt_tokens(rec['prompt_tokens'])} "
+            f"out={fmt_tokens(rec['output_tokens'])}(思考 {fmt_tokens(rec['thoughts_tokens'])}) "
+            f"概算={est} 今月=${month[0]:.2f}{unknown} 時間={rec['seconds']:.0f}s")
 
 
 def cmd_generate(args) -> int:
     mode = args.command
-    cwd = pathlib.Path.cwd()
     if args.backend != "api":
         raise InputError("--backend は今は api だけです(agy は未対応)")
     models = [DEFAULT_MODEL, "gemini-4-carbon"] if args.compare else [resolve_model(args.model)]
-    parts = build_parts(pathlib.Path(args.request).expanduser(), cwd)
+    parts, root = build_parts(pathlib.Path(args.request).expanduser())
     text = "\n\n".join(p for _, p in parts)
+    print("送るもの: 依頼の本文" + "".join(f"、{label}" for label, _ in parts[1:]), flush=True)
 
     key = read_key(args.keychain_service)
     total = count_tokens(models[0], key, text)
     if total > args.max_input_tokens:
-        sizes = "\n".join(f"  {label}: 約 {count_tokens(models[0], key, body):,} tokens" for label, body in parts)
-        raise InputError(f"入力が {total:,} トークンで、上限 {args.max_input_tokens:,} を超えています。"
-                         f"材料を絞ってください(--max-input-tokens で上限を変えられます)。\n{sizes}")
-    backend = ApiBackend(key, args.timeout)
+        sizes = "\n".join(f"  {label}: 約 {count_tokens(models[0], key, body):,} tokens"
+                          for label, body in parts)
+        raise InputError(
+            f"入力が {total:,} トークンで、上限 {args.max_input_tokens:,} を超えています。"
+            "トークン数を数えるため countTokens には送りました。"
+            f"材料を絞ってください(--max-input-tokens で上限を変えられます)。\n{sizes}")
+    print(f"入力: 約 {total:,} tokens", flush=True)
 
-    sent = "、".join(label for label, _ in parts[1:]) or "(依頼の本文だけ)"
+    backend = ApiBackend(key, args.timeout)
     now = dt.datetime.now().astimezone()
-    stamp = now.strftime("%Y%m%d-%H%M%S")
+    cwd = root or pathlib.Path.cwd()
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(models)) as ex:
         recs = list(ex.map(lambda m: call_one(backend, mode, m, text, cwd, now), models))
 
-    month = now.strftime("%Y-%m")
-    month_usd = month_total(month)
-    print(f"送ったもの: {sent}(入力 約 {total:,} tokens)")
+    month = month_total(now.strftime("%Y-%m"))
     worst = 0
     for rec in recs:
-        if rec["status"] != "ok":
+        if "path" in rec:
+            print(f"結果: {rec['path']}")
+        else:
             print(f"失敗: {rec['model']}: {rec['error']}")
             worst = max(worst, EXIT_TIMEOUT if rec["status"] == "timeout" else EXIT_API)
-            continue
-        line = cost_line(rec, month_usd)
-        path = write_result(mode, rec["model"], stamp, rec["text"], line)
-        print(f"結果: {path}")
-        print(line)
-    if args.compare and all(r["status"] == "ok" for r in recs):
-        print("\n| モデル | 入力 | 出力(思考) | 概算 | 時間 |\n|---|---|---|---|---|")
+        print(cost_line(rec, month))
+    if args.compare:
+        print("\n| モデル | 状態 | 入力 | 出力(思考) | 概算 | 時間 |\n|---|---|---|---|---|---|")
         for r in recs:
-            print(f"| {r['model']} | {r['prompt_tokens']:,} | {r['output_tokens']:,}({r['thoughts_tokens']:,}) "
-                  f"| ${r['est_usd']:.3f} | {r['seconds']:.0f}s |")
+            est = "不明" if r["est_usd"] is None else f"${r['est_usd']:.3f}"
+            print(f"| {r['model']} | {r['status']} | {fmt_tokens(r['prompt_tokens'])} "
+                  f"| {fmt_tokens(r['output_tokens'])}({fmt_tokens(r['thoughts_tokens'])}) "
+                  f"| {est} | {r['seconds']:.0f}s |")
     return worst
 
 
 def cmd_usage(args) -> int:
     month = args.month or dt.datetime.now().astimezone().strftime("%Y-%m")
-    rows: dict[tuple[str, str], list[float]] = {}
+    rows: dict[tuple[str, str], list] = {}
     for r in load_usage():
         if not r.get("ts", "").startswith(month):
             continue
-        k = (r.get("mode", "?"), r.get("model", "?"))
-        acc = rows.setdefault(k, [0, 0, 0.0])
+        acc = rows.setdefault((r.get("mode", "?"), r.get("model", "?")), [0, 0, 0, 0.0])
         acc[0] += 1
         acc[1] += r.get("status") != "ok"
-        acc[2] += r.get("est_usd", 0)
+        acc[2] += r.get("est_usd") is None
+        acc[3] += r.get("est_usd") or 0
     if not rows:
         print(f"{month} の記録はありません")
         return 0
-    print(f"{month}\n| 入口 | モデル | 回数 | うち失敗 | 概算 |\n|---|---|---|---|---|")
-    for (mode, model), (n, fail, usd) in sorted(rows.items()):
-        print(f"| {mode} | {model} | {n} | {fail} | ${usd:.3f} |")
-    print(f"合計 ${sum(v[2] for v in rows.values()):.3f}")
+    print(f"{month}\n| 入口 | モデル | 回数 | うち失敗 | うち費用不明 | 概算 |\n|---|---|---|---|---|---|")
+    for (mode, model), (n, fail, unknown, usd) in sorted(rows.items()):
+        print(f"| {mode} | {model} | {n} | {fail} | {unknown} | ${usd:.3f} |")
+    print(f"合計 ${sum(v[3] for v in rows.values()):.3f}(費用不明の回は含まない)")
     return 0
 
 
 def make_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Gemini API をレビュアーと相談役として呼ぶ")
+    p = argparse.ArgumentParser(
+        description="Gemini API をレビュアーと相談役として呼ぶ。依頼ファイルに並べたファイルの中身は "
+                    "Google の Gemini API に送られる。")
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("review", "ask"):
         s = sub.add_parser(name)
-        s.add_argument("--request", required=True, help="依頼ファイル(front matter に files・git_diff)")
-        s.add_argument("--model", default=DEFAULT_MODEL, help="neon・carbon かモデルの ID")
+        s.add_argument("--request", required=True, help="依頼ファイル(front matter に root・files・git_diff)")
+        s.add_argument("--model", default=DEFAULT_MODEL, help="neon(既定)・carbon")
         s.add_argument("--compare", action="store_true", help="Neon と Carbon に同じ本文を送って比べる")
         s.add_argument("--backend", default="api", help="今は api だけ")
         s.add_argument("--keychain-service", default=DEFAULT_KEYCHAIN_SERVICE)
         s.add_argument("--max-input-tokens", type=int, default=DEFAULT_MAX_INPUT_TOKENS)
-        s.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="HTTP のタイムアウト(秒)")
+        s.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="生成の HTTP のタイムアウト(秒)")
     u = sub.add_parser("usage")
     u.add_argument("--month", help="YYYY-MM(既定は今月)")
     return p
@@ -412,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_usage(args)
         return cmd_generate(args)
     except InputError as e:
-        print(f"送っていません: {e}", file=sys.stderr)
+        print(f"生成には送っていません: {e}", file=sys.stderr)
         return EXIT_INPUT
     except ApiError as e:
         print(f"失敗: {e}", file=sys.stderr)

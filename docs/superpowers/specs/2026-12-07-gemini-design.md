@@ -22,8 +22,8 @@ Gemini API は手元のファイルを自分では読まないので、材料は
 
 1. メインの Claude：依頼ファイル(後述)を書く。
 2. メインの Claude：エージェントを呼び、依頼ファイルのパスと、必要ならモデルの指定(`carbon`・`compare`)を渡す。
-3. エージェント：`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py" <review|ask> --request <依頼ファイル> [--model …] [--compare]` を Bash で 1 回だけ実行し、出力をそのまま返す。
-4. スクリプト：材料を読んでまとめ、Gemini に送り、結果をファイルに書き、結果のパス・送ったファイルの一覧・費用の行を出力する。
+3. エージェント：`python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' <review|ask> --request '<依頼ファイル>' [--model carbon] [--compare]` を Bash で 1 回だけ実行し、出力をそのまま返す。値は単引用符で囲み、シェルに展開させない。パスに単引用符が含まれるときは実行しない。
+4. スクリプト：材料を読んでまとめ、送るファイルの一覧を出してから Gemini に送り、結果をファイルに書き、結果のパスと費用の行を出力する。
 5. メインの Claude：結果のファイルを読み、実物と照らして採否を決める。
 
 結果を直接返さずファイルに書くのは、中継するエージェント(小さいモデル)に長い結果を写させると、要約や注釈が混ざることがあるため。メインはエージェントの返答ではなく結果のファイルを読む。
@@ -34,6 +34,7 @@ Gemini API は手元のファイルを自分では読まないので、材料は
 
 ```markdown
 ---
+root: /Users/…/Developer/my-repo   # 作業中のリポジトリの絶対パス
 files:
   - docs/design.md
   - src/app.py
@@ -43,15 +44,16 @@ git_diff: main...HEAD   # 任意。staged と書くと git diff --staged
 (相談)Gemini にしてほしいことと、出してほしい形。
 ```
 
-- `files` のパスは、依頼ファイルのあるフォルダではなく、スクリプトを実行したフォルダ(作業中のリポジトリ)からの相対パスか絶対パス。
-- front matter はこの 2 つのキーだけを読む簡単な形にし、YAML のライブラリには頼らない。
+- `files` の相対パスと `git_diff` は `root` を基準にする。相対パスか `git_diff` があるのに `root` が無いときは、送らずに止める。スクリプトを実行したフォルダは基準にしない。エージェントの Bash はセッションを起動したフォルダで動くので、作業中のリポジトリと一致するとは限らず、同じ名前のファイル(README.md など)を別のリポジトリから黙って送るおそれがあるため。
+- `files` に絶対パスだけを並べるときは `root` を省ける。
+- front matter はこの 3 つのキーだけを読む簡単な形にし、YAML のライブラリには頼らない。値は引用符で囲め、引用符の外の「 #」以降はコメントとして読み飛ばす。
 - 依頼ファイルは作業の一時ファイルなので、リポジトリの外(Claude Code のスクラッチパッドなど)に置く。
 
 依頼ファイルにまとめるのは、エージェントが引数を組み立て直すときにファイルが抜け落ちるのを防ぐため。エージェントに渡すのはパス 1 つになる。
 
 ### 外に出してよい範囲
 
-材料はリポジトリの中身をそのまま Google に送る。リポジトリの AGENTS.md・CLAUDE.md が外部のサービスへ出してよい範囲を決めているときは、それに従って材料を選ぶ。エージェントの説明とスクリプトの使い方にこのことを書く。スクリプト自体は、送る前に送るファイルの一覧を出す以外の制限をかけない。
+材料はリポジトリの中身をそのまま Google に送る。トークン数を数える `countTokens` にも全文を送るので、上限を超えて生成を止めたときも、材料は Google に渡っている。リポジトリの AGENTS.md・CLAUDE.md が外部のサービスへ出してよい範囲を決めているときは、それに従って材料を選ぶ。エージェントの説明とスクリプトの使い方(docstring・`--help`)にこのことを書く。スクリプト自体は、最初に API を呼ぶ前に送るファイルの一覧(解決後の絶対パス)を出す以外の制限をかけない。
 
 ## Gemini に送る中身
 
@@ -71,7 +73,8 @@ git_diff: main...HEAD   # 任意。staged と書くと git diff --staged
 ```
 
 - ファイルの各行に行番号を付ける。指摘の該当箇所を `パス:行` で書いてもらうため。
-- 読めないファイル(UTF-8 として読めない、NUL を含む)があれば、送らずに止める。黙って外さない。
+- 読めないファイル(UTF-8 として読めない、NUL を含む、フォルダ)があれば、送らずに止める。黙って外さない。
+- `git diff` は `--no-color --no-ext-diff --no-textconv` を付けて呼び、手元の git の設定で差分の形が変わらないようにする。
 
 `systemInstruction` は入口ごとに変える。
 
@@ -90,7 +93,7 @@ review の指摘は、1 件ずつ次の形にする。重要度の高い順に�
 
 ## 送る前の確認
 
-送る前に `countTokens`(課金されない)で入力のトークン数を数え、上限(既定 200,000 トークン、`--max-input-tokens` で変更)を超えたら送らずに止める。止めるときは、ファイルごとのトークン数の目安を出して、材料を絞るよう促す。
+生成の前に `countTokens`(課金されない)で入力のトークン数を数え、上限(既定 200,000 トークン、`--max-input-tokens` で変更)を超えたら生成には送らずに止める。止めるときは、ファイルごとのトークン数の目安を出して、材料を絞るよう促す。数えるのは本文だけで、`systemInstruction`(数百トークン)は含めない。上限に比べて小さいため。
 
 Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でなくトークン数で決めるのは、日本語と英語でバイトあたりのトークン数が大きく違うため。
 
@@ -98,32 +101,38 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 
 ### 結果のファイル
 
-`~/.local/state/claude-gemini/results/<日時>-<review|ask>-<モデル>.md` に、Gemini の本文と、末尾に費用の行を書く。`--compare` のときはモデルごとに 1 ファイル。
+`~/.local/state/claude-gemini/results/<日時>-<乱数 6 桁>-<review|ask>-<モデル>.md` に、Gemini の本文を書く。乱数を入れ、既にあるファイルは上書きしない。同じ秒に別のセッションが同じ入口・モデルで呼んでも、結果が消えないようにするため。`--compare` のときはモデルごとに 1 ファイルで、それぞれのモデルの応答が返った時点で書く。
 
 ### 標準出力
 
 ```
-結果: /Users/…/results/20261207-153012-review-gemini-4-neon.md
-送ったもの: docs/design.md(3,210 tokens)、src/app.py(1,880 tokens)、git diff main...HEAD(2,400 tokens)
+送るもの: 依頼の本文、/Users/…/my-repo/docs/design.md、/Users/…/my-repo/src/app.py、git diff main...HEAD(/Users/…/my-repo)
+入力: 約 7,410 tokens
+結果: /Users/…/results/20261207-153012-a1b2c3-review-gemini-4-neon.md
 [gemini] review gemini-4-neon in=7,610 out=2,140(思考 1,600) 概算=$0.055 今月=$0.42 時間=48s
 ```
 
 ### 利用の記録
 
-`~/.local/state/claude-gemini/usage.jsonl` に 1 回 1 行で追記する。失敗した呼び出しも書く。
+`~/.local/state/claude-gemini/usage.jsonl` に 1 回 1 行で追記する。生成を呼んだ回は、失敗しても書く。
 
 | 項目 | 中身 |
 |---|---|
 | `ts` | 呼び出した日時(ISO 8601) |
 | `mode` | `review` か `ask` |
-| `cwd` | 実行したフォルダ |
+| `cwd` | 依頼ファイルの `root`(無ければ実行したフォルダ) |
 | `backend` | `api`(将来 `agy`) |
 | `model` | モデルの ID |
-| `prompt_tokens`・`output_tokens`・`thoughts_tokens` | `usageMetadata` の `promptTokenCount`・`candidatesTokenCount`・`thoughtsTokenCount` |
+| `prompt_tokens` | `usageMetadata.promptTokenCount` |
+| `output_tokens` | `candidatesTokenCount` + `thoughtsTokenCount`(本文と思考の合計) |
+| `thoughts_tokens` | `thoughtsTokenCount` |
 | `cached_tokens` | `cachedContentTokenCount`(無ければ 0) |
-| `est_usd` | 概算金額 |
+| `est_usd` | 概算金額。費用が分からないとき(タイムアウト・接続の失敗)は `null` |
 | `seconds` | かかった秒数 |
-| `status` | `ok`・`http_<コード>`・`timeout`・`blocked` |
+| `status` | `ok`・`http_<コード>`・`blocked`(本文が無い)・`timeout`・`network`(接続の失敗)・`bad_response`(JSON でない応答)・`error`(想定外の失敗) |
+| `error` | 失敗の理由(失敗したときだけ) |
+
+トークン数は応答から読めたときだけ入れ、読めないときは `null` にする。本文が無い応答(`blocked`)でも、応答にトークン数があれば記録し、費用を計算する。HTTP のエラーは生成されていないので `est_usd` を 0 にする。タイムアウトは、手元で切ってもサーバーでは処理が続いて課金されることがあるので `null` にする。
 
 概算金額は、入力 × 入力の単価 + (本文 + 思考)× 出力の単価で出す。思考のトークンは `candidatesTokenCount` に含まれず別に返るので、足して出力として扱う。キャッシュされた入力は安い単価になるが、概算では区別せず、高めに見積もる。
 
@@ -132,7 +141,7 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 | `gemini-4-neon` | $3 | $15 |
 | `gemini-4-carbon` | $4 | $20 |
 
-`gemini.py usage [--month 2026-12]` で、月ごと・モデルごと・入口ごとの回数と概算の合計を出す。
+`gemini.py usage [--month 2026-12]` で、月ごと・モデルごと・入口ごとの回数・失敗の回数・費用が不明な回数と、概算の合計を出す。`--model` は単価を知っているモデル(Neon・Carbon)だけを受け付け、知らないモデルの費用を 0 として数えないようにする。
 
 ## 失敗したとき
 
@@ -140,10 +149,13 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 
 | 失敗 | 振る舞い | 終了コード |
 |---|---|---|
-| 依頼ファイルの不備・読めないファイル・上限超え | 送らずに理由を出す | 2 |
+| 依頼ファイルの不備・読めないファイル・知らないモデル・上限超え | 生成には送らずに理由を出す | 2 |
 | HTTP のエラー | ステータスコードと、本文の `error.status`・`error.message` をそのまま出す。402 のときは「前払いの残高が無い」と添える | 3 |
 | 応答に本文が無い(`finishReason` が `SAFETY` など) | `finishReason` を出す | 3 |
+| 接続の失敗・JSON でない応答・想定外の失敗 | 理由を出す | 3 |
 | タイムアウト | タイムアウトと出す | 4 |
+
+`--compare` で片方のモデルが失敗しても、もう片方の結果のファイルと記録は残す。
 
 上限に当たったときのステータスコードは、まだ確かめていない。決め打ちで分岐せず、どのコードでも本文をそのまま出す。
 
@@ -152,10 +164,10 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 `--compare` を付けると、同じ本文を Neon と Carbon に並行して送り、両方の結果のファイルを書き、標準出力に比較の表を付ける。
 
 ```
-| モデル | 入力 | 出力(思考) | 概算 | 時間 |
-|---|---|---|---|---|
-| gemini-4-neon | 7,610 | 2,140(1,600) | $0.055 | 48s |
-| gemini-4-carbon | 7,610 | 1,320(0) | $0.057 | 95s |
+| モデル | 状態 | 入力 | 出力(思考) | 概算 | 時間 |
+|---|---|---|---|---|---|
+| gemini-4-neon | ok | 7,610 | 2,140(1,600) | $0.055 | 48s |
+| gemini-4-carbon | ok | 7,610 | 1,320(0) | $0.057 | 95s |
 ```
 
 質の比較は、メインの Claude が 2 つの結果を読んで行う。
@@ -165,7 +177,7 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 API キーは macOS のキーチェーンから読む。アカウント名は `api-key`、サービス名はプラグインの設定 `keychain_service`(既定 `gemini-api-key`)で決める。
 
 ```sh
-security add-generic-password -s gemini-api-key -a api-key -w   # キーを 2 回貼り付ける
+security add-generic-password -U -s gemini-api-key -a api-key -w   # キーを 2 回貼り付ける。-U で既存の値を上書き
 echo '{"keychain_service":"<サービス名>"}' | claude plugin configure gemini@claude-mods --values-stdin   # 既定の名前で入れたなら不要
 ```
 
@@ -187,9 +199,9 @@ claude-mods/
     tests/test_gemini.py         unittest(API とキーチェーンはモック)
 ```
 
-エージェントは `tools: Bash`、`model: haiku`。中継だけをし、リポジトリを調べたり結果を要約したりしない。Bash は長く待つことがあるので、`timeout` を 600000 ミリ秒にして呼ぶ。スクリプトの HTTP のタイムアウトは既定 540 秒にして、Bash より先に終わるようにする。
+エージェントは `tools: Bash`、`model: haiku`。中継だけをし、リポジトリを調べたり結果を要約したりしない。Bash は長く待つことがあるので、`timeout` を 600000 ミリ秒にして呼ぶ。スクリプトの待ち時間は、キーチェーン 10 秒・`countTokens` 30 秒・生成 480 秒(`--timeout` で変更)の合計 520 秒までにして、Bash より先に終わるようにする。上限を超えてファイルごとに数え直すときは、生成を呼ばずに終わる。
 
-Python は標準ライブラリだけを使う(`urllib.request`・`json`・`subprocess`・`argparse`・`concurrent.futures`)。
+Python は標準ライブラリだけを使う(`urllib.request`・`json`・`subprocess`・`argparse`・`concurrent.futures`・`secrets`)。
 
 ## テストと完了の条件
 
@@ -197,12 +209,16 @@ Python は標準ライブラリだけを使う(`urllib.request`・`json`・`subp
 
 `python3 -m unittest discover -s gemini/tests`。API とキーチェーンはモックにし、課金しない。
 
-- 依頼ファイルの読み取り(front matter の `files`・`git_diff`、本文)
+- 依頼ファイルの読み取り(front matter の `root`・`files`・`git_diff`、引用符とコメント、本文)
+- 相対パスと `git_diff` が `root` を要ること
 - 本文の組み立て(行番号、`<file>`・`<git_diff>`)
-- 読めないファイルと上限超えで、送らずに終了コード 2 になる
+- 読めないファイル・知らないモデル・上限超えで、生成に送らずに終了コード 2 になる
 - 応答から本文だけを取り出す(`thought` の部分を除く、本文が無いとき `finishReason` を出す)
-- 概算金額の計算と `usage.jsonl` への追記、`usage` の集計
-- HTTP 402・429・500 とタイムアウトで、再試行せず理由を出して終わる
+- 本文が無い応答でもトークン数と費用を記録する
+- 概算金額の計算と `usage.jsonl` への追記、`usage` の集計(費用が不明な回を数える)
+- HTTP 402・429・500、接続の失敗、JSON でない応答、タイムアウトで、再試行せず理由を出して終わる
+- `--compare` で片方が失敗しても、もう片方の結果が残る
+- 結果のファイル名がぶつからない
 
 ### 実機の確認
 

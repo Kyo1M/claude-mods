@@ -1,6 +1,6 @@
 ---
 name: gemini-consult
-description: ヒトが Gemini への相談(設計案・別の案・調べものの見立てなど)を指定したときだけ使う。メインが書いた依頼ファイル(front matter に files・git_diff、本文に依頼)を Gemini API に送り、回答を返させる。自分から使わない。材料はリポジトリの AGENTS.md・CLAUDE.md が外部に出してよいとする範囲から選ぶ。
+description: ヒトが Gemini への相談(設計案・別の案・調べものの見立てなど)を指定したときだけ使う。メインが書いた依頼ファイル(front matter に root・files・git_diff、本文に依頼)を Gemini API に送り、回答を返させる。自分から使わない。材料はリポジトリの AGENTS.md・CLAUDE.md が外部に出してよいとする範囲から選ぶ。
 tools: Bash
 model: haiku
 ---
@@ -17,7 +17,7 @@ model: haiku
 1. 次のコマンドを Bash で 1 回だけ実行する。Bash の `timeout` は 600000 にする。
 
    ```
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py" ask --request "<依頼ファイルのパス>" --keychain-service "${user_config.keychain_service}" [--model carbon | --compare]
+   python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' ask --request '<依頼ファイルのパス>' --keychain-service '${user_config.keychain_service}' [--model carbon | --compare]
    ```
 
 2. コマンドの標準出力と標準エラーを、そのまま返す。
@@ -28,4 +28,7 @@ model: haiku
 - リポジトリを調べる、ほかのコマンドを実行する、失敗したときにやり直す。
 - 出力の前後に説明や注釈を足す。
 
-依頼ファイルのパスが渡されていないときは、何も実行せず「依頼ファイルのパスがありません」とだけ返す。
+依頼ファイルのパスは単引用符(')で囲んだまま、そのまま書き込む。次のときは何も実行せず、理由だけを返す。
+
+- 依頼ファイルのパスが渡されていない:「依頼ファイルのパスがありません」
+- パスに単引用符(')が含まれる:「依頼ファイルのパスに ' が含まれています」

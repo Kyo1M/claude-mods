@@ -45,9 +45,20 @@ security add-generic-password -U -s gemini-api-key -a api-key -w
 echo '{"keychain_service":"<サービス名>"}' | claude plugin configure gemini@claude-mods --values-stdin
 ```
 
-使うときは、Claude Code に「Gemini でもレビューして」「Gemini(Carbon)に設計案を相談して」のように頼みます。Claude が依頼ファイル(front matter に送るファイルの一覧、本文に依頼)を書いてエージェントを呼び、結果のファイルを読んで使います。依頼ファイルの書き方は[設計書](docs/superpowers/specs/2026-12-07-gemini-design.md)にあります。
+使うときは、Claude Code に「Gemini でもレビューして」「Gemini(Carbon)に設計案を相談して」のように頼みます。Claude が依頼ファイルを書いてエージェントを呼び、結果のファイルを読んで使います。依頼ファイルは次の形です(詳しくは[設計書](docs/superpowers/specs/2026-12-07-gemini-design.md))。
 
-- 送ったファイルの中身は Google の Gemini API に渡ります。リポジトリの AGENTS.md などが外部に出してよい範囲を決めているときは、それに従って材料を選びます。
+```markdown
+---
+root: /絶対パス/作業中のリポジトリ   # files の相対パスと git_diff の基準
+files:
+  - docs/design.md
+git_diff: main...HEAD               # 任意。staged と書くと git diff --staged
+---
+(レビュー)依頼の目的と、決めたことの短い一覧
+(相談)Gemini にしてほしいことと、出してほしい形
+```
+
+- 送ったファイルの中身は Google の Gemini API に渡ります。トークン数を数える countTokens にも送るので、入力の上限を超えて生成を止めたときも渡っています。リポジトリの AGENTS.md などが外部に出してよい範囲を決めているときは、それに従って材料を選びます。
 - 結果と利用の記録は `~/.local/state/claude-gemini/` に置かれます。月ごとの回数と概算金額は `python3 gemini/scripts/gemini.py usage` で見られます。
 - 概算金額はキャッシュの割引を考えない高めの見積もりです。実際の請求は AI Studio の Spend ページで確かめます。
 
