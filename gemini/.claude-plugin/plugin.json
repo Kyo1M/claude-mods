@@ -1,0 +1,15 @@
+{
+  "name": "gemini",
+  "version": "0.1.0",
+  "description": "Gemini API をレビュアーと相談役として呼ぶ",
+  "author": { "name": "Kyo1M" },
+  "license": "MIT",
+  "userConfig": {
+    "keychain_service": {
+      "type": "string",
+      "title": "キーチェーンのサービス名",
+      "description": "Gemini API キーを入れた macOS キーチェーンの項目のサービス名(アカウント名は api-key)",
+      "default": "gemini-api-key"
+    }
+  }
+}

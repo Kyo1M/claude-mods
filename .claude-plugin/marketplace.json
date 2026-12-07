@@ -14,6 +14,11 @@
       "name": "copy-block",
       "source": "./copy-block",
       "description": "返答の中の貼り付け用ブロックの右上にコピーアイコンを出す"
+    },
+    {
+      "name": "gemini",
+      "source": "./gemini",
+      "description": "Gemini API をレビュアーと相談役として呼ぶ"
     }
   ]
 }
