@@ -2,7 +2,7 @@
 
 ## 目的
 
-Claude Code から Gemini API の Gemini 4(`gemini-4-neon`・`gemini-4-carbon`)を呼び、次の 2 つに使う。
+Claude Code から Gemini API の Gemini 4(`gemini-4-neon`・`gemini-4-carbon`・`gemini-4-hydrogen`)を呼び、次の 2 つに使う。
 
 - **仕上げのレビュー：** Claude のサブエージェントや Codex と同じ材料を渡し、作成とは別の目で指摘だけを返してもらう。
 - **設計の相談：** 設計案や別の案を出してもらい、メインの Claude が実物と照らして確かめてから使う。
@@ -21,8 +21,8 @@ Gemini API は手元のファイルを自分では読まないので、材料は
 どちらも、ヒトが Gemini を指定したときだけ使う。エージェントの説明に「指定されたときだけ使う」と書き、Claude が自分から呼ばないようにする。
 
 1. メインの Claude：依頼ファイル(後述)を書く。
-2. メインの Claude：エージェントを呼び、依頼ファイルのパスと、必要ならモデルの指定(`carbon`・`compare`)を渡す。
-3. エージェント：`python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' <review|ask> --request '<依頼ファイル>' [--model carbon] [--compare]` を Bash で 1 回だけ実行し、出力をそのまま返す。値は単引用符で囲み、シェルに展開させない。パスに単引用符が含まれるときは実行しない。
+2. メインの Claude：エージェントを呼び、依頼ファイルのパスと、必要ならモデルの指定(`carbon`・`hydrogen`・`compare`)を渡す。
+3. エージェント：`python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' <review|ask> --request '<依頼ファイル>' [--model carbon|hydrogen] [--compare]` を Bash で 1 回だけ実行し、出力をそのまま返す。値は単引用符で囲み、シェルに展開させない。パスに単引用符が含まれるときは実行しない。
 4. スクリプト：材料を読んでまとめ、送るファイルの一覧を出してから Gemini に送り、結果をファイルに書き、結果のパスと費用の行を出力する。
 5. メインの Claude：結果のファイルを読み、実物と照らして採否を決める。
 
@@ -140,8 +140,9 @@ Neon で 200,000 トークンの入力は約 $0.6。上限をバイト数でな�
 |---|---|---|
 | `gemini-4-neon` | $3 | $15 |
 | `gemini-4-carbon` | $4 | $20 |
+| `gemini-4-hydrogen` | $1.50 | $7.50 |
 
-`gemini.py usage [--month 2026-12]` で、月ごと・モデルごと・入口ごとの回数・失敗の回数・費用が不明な回数と、概算の合計を出す。`--model` は単価を知っているモデル(Neon・Carbon)だけを受け付け、知らないモデルの費用を 0 として数えないようにする。
+`gemini.py usage [--month 2026-12]` で、月ごと・モデルごと・入口ごとの回数・失敗の回数・費用が不明な回数と、概算の合計を出す。`--model` は単価を知っているモデル(Neon・Carbon・Hydrogen)だけを受け付け、知らないモデルの費用を 0 として数えないようにする。
 
 ## 失敗したとき
 

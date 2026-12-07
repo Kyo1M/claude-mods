@@ -2,8 +2,8 @@
 """Gemini API をレビュアー(review)と相談役(ask)として呼ぶ。
 
 使い方:
-  gemini.py review --request <依頼ファイル> [--model neon|carbon] [--compare]
-  gemini.py ask    --request <依頼ファイル> [--model neon|carbon] [--compare]
+  gemini.py review --request <依頼ファイル> [--model neon|carbon|hydrogen] [--compare]
+  gemini.py ask    --request <依頼ファイル> [--model neon|carbon|hydrogen] [--compare]
   gemini.py usage  [--month YYYY-MM]
 
 依頼ファイルに並べたファイルの中身は Google の Gemini API(トークン数を数える countTokens と、
@@ -29,9 +29,13 @@ import urllib.error
 import urllib.request
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-MODEL_ALIASES = {"neon": "gemini-4-neon", "carbon": "gemini-4-carbon"}
+MODEL_ALIASES = {"neon": "gemini-4-neon", "carbon": "gemini-4-carbon", "hydrogen": "gemini-4-hydrogen"}
 # 1M トークンあたりの USD(入力, 出力)。思考のトークンは出力の単価
-PRICES = {"gemini-4-neon": (3.0, 15.0), "gemini-4-carbon": (4.0, 20.0)}
+PRICES = {
+    "gemini-4-neon": (3.0, 15.0),
+    "gemini-4-carbon": (4.0, 20.0),
+    "gemini-4-hydrogen": (1.5, 7.5),
+}
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_KEYCHAIN_SERVICE = "gemini-api-key"
 DEFAULT_MAX_INPUT_TOKENS = 200_000
@@ -348,7 +352,7 @@ def write_result(mode: str, model: str, stamp: str, text: str) -> pathlib.Path:
 def resolve_model(name: str) -> str:
     model = MODEL_ALIASES.get(name, name)
     if model not in PRICES:
-        raise InputError(f"知らないモデルです: {name}(neon・carbon か {'・'.join(PRICES)})")
+        raise InputError(f"知らないモデルです: {name}(neon・carbon・hydrogen か {'・'.join(PRICES)})")
     return model
 
 
@@ -467,7 +471,7 @@ def make_parser() -> argparse.ArgumentParser:
     for name in ("review", "ask"):
         s = sub.add_parser(name)
         s.add_argument("--request", required=True, help="依頼ファイル(front matter に root・files・git_diff)")
-        s.add_argument("--model", default=DEFAULT_MODEL, help="neon(既定)・carbon")
+        s.add_argument("--model", default=DEFAULT_MODEL, help="neon(既定)・carbon・hydrogen")
         s.add_argument("--compare", action="store_true", help="Neon と Carbon に同じ本文を送って比べる")
         s.add_argument("--backend", default="api", help="今は api だけ")
         s.add_argument("--keychain-service", default=DEFAULT_KEYCHAIN_SERVICE)

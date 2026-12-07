@@ -158,10 +158,12 @@ class ExtractTest(unittest.TestCase):
     def test_cost(self):
         self.assertAlmostEqual(gemini.cost("gemini-4-neon", 1_000_000, 1_000_000), 18.0)
         self.assertAlmostEqual(gemini.cost("gemini-4-carbon", 100, 50), (400 + 1000) / 1e6)
+        self.assertAlmostEqual(gemini.cost("gemini-4-hydrogen", 1_000_000, 1_000_000), 9.0)
 
     def test_unknown_model(self):
         self.assertEqual(gemini.resolve_model("carbon"), "gemini-4-carbon")
-        for name in ["gemini-4-hydrogen", "models/gemini-4-neon"]:
+        self.assertEqual(gemini.resolve_model("hydrogen"), "gemini-4-hydrogen")
+        for name in ["gemini-4-argon", "models/gemini-4-neon"]:
             with self.subTest(name=name), self.assertRaises(gemini.InputError):
                 gemini.resolve_model(name)
 
@@ -316,7 +318,7 @@ class GenerateTest(Base):
         self.assertIn("概算=不明", out)
 
     def test_rejects_before_sending(self):
-        for argv in [["--backend", "agy"], ["--model", "gemini-4-hydrogen"]]:
+        for argv in [["--backend", "agy"], ["--model", "gemini-4-argon"]]:
             calls = []
             code, _, err, _ = self.run_main(["review", "--request", str(self.request())] + argv,
                                             lambda *a, **k: calls.append(1))
