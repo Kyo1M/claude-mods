@@ -1,3 +1,4 @@
 **/.claude-plugin/types/
 orca-split-editor/tsconfig.json
 copy-block/tsconfig.json
+__pycache__/

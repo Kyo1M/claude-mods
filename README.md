@@ -1,6 +1,6 @@
 # claude-mods
 
-Claude Code の mod(画面や動きを変える hooks プラグイン)を置くリポジトリです。リポジトリ全体がプラグインのマーケットプレイスになっているので、mod ごとに 1 行で入れられます。
+Claude Code の mod(画面や動きを変える hooks プラグイン)と、作業を手伝うエージェントのプラグインを置くリポジトリです。リポジトリ全体がプラグインのマーケットプレイスになっているので、mod ごとに 1 行で入れられます。
 
 ## mod 一覧
 
@@ -8,6 +8,7 @@ Claude Code の mod(画面や動きを変える hooks プラグイン)を置く�
 |---|---|---|
 | [orca-split-editor](orca-split-editor/) | Ctrl+G か `/edit` で Orca のペインを上下に分割し、下側のエディタでプロンプトを書く。保存して閉じると書いた文がプロンプト欄に入る。`[Pasted text #N]` に折りたたまれた最後の貼り付けは、クリップボードと行数が合えば戻して開く | Orca 上の Claude Code、`$VISUAL` か `$EDITOR` |
 | [copy-block](copy-block/) | 返答の中の貼り付け用ブロック(引き継ぎ文・Slack の文面など)の右上にコピーアイコン `⧉` を出す。クリックするとブロックの中身がクリップボードに入る。対象は、行頭から始まる閉じたブロックのうち、言語指定が無いか `markdown`・`md`・`text`・`txt` のもの(箇条書きの中のブロックとコードのブロックには出さない) | ターミナルの fullscreen 表示(アイコンのクリックに使う) |
+| [gemini](gemini/) | Gemini API(`gemini-4-neon`・`gemini-4-carbon`)を、仕上げのレビュー(`gemini:gemini-reviewer`)と設計の相談(`gemini:gemini-consult`)に呼ぶ。材料のファイルを行番号付きでまとめて送り、結果をファイルに書き、1 回ごとのトークン数と概算金額を記録する。`--compare` で Neon と Carbon を同じ材料で比べる | macOS のキーチェーンに入れた Gemini API の有料キー、Python 3 |
 
 ## 入れ方
 
@@ -29,6 +30,26 @@ claude plugin install orca-split-editor@claude-mods --scope user
 ほかの mod を入れるとき・更新するときは、この節のコマンドの `orca-split-editor` を mod の名前(`copy-block` など)に置き換えます。
 
 更新は `claude plugin marketplace update claude-mods` → `claude plugin update orca-split-editor@claude-mods` → Claude Code で `/reload-plugins` です。
+
+### gemini のキーの登録と使い方
+
+Gemini API のキーを macOS のキーチェーンに入れます。ターミナルで次を実行し、聞かれた 2 回ともキーを貼り付けます(キーはコマンドの履歴に残りません)。
+
+```sh
+security add-generic-password -U -s gemini-api-key -a api-key -w
+```
+
+別のサービス名で入れたときは、プラグインの設定でその名前を指定します。
+
+```sh
+echo '{"keychain_service":"<サービス名>"}' | claude plugin configure gemini@claude-mods --values-stdin
+```
+
+使うときは、Claude Code に「Gemini でもレビューして」「Gemini(Carbon)に設計案を相談して」のように頼みます。Claude が依頼ファイル(front matter に送るファイルの一覧、本文に依頼)を書いてエージェントを呼び、結果のファイルを読んで使います。依頼ファイルの書き方は[設計書](docs/superpowers/specs/2026-12-07-gemini-design.md)にあります。
+
+- 送ったファイルの中身は Google の Gemini API に渡ります。リポジトリの AGENTS.md などが外部に出してよい範囲を決めているときは、それに従って材料を選びます。
+- 結果と利用の記録は `~/.local/state/claude-gemini/` に置かれます。月ごとの回数と概算金額は `python3 gemini/scripts/gemini.py usage` で見られます。
+- 概算金額はキャッシュの割引を考えない高めの見積もりです。実際の請求は AI Studio の Spend ページで確かめます。
 
 ### orca-split-editor のキー割り当て
 
@@ -63,6 +84,8 @@ claude plugin install orca-split-editor@claude-mods --scope user
 claude plugin validate orca-split-editor
 claude plugin test orca-split-editor
 ```
+
+gemini はスクリプトの単体テスト(`python3 -m unittest discover -s gemini/tests`)も通します。
 
 新しい mod は `<mod 名>/` にフォルダを作り、`.claude-plugin/marketplace.json` の `plugins` とこの README の一覧に追記します。設計書は `docs/superpowers/specs/` に置きます。
 
