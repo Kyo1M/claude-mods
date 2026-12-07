@@ -10,14 +10,14 @@ model: haiku
 受け取るもの:
 
 - 依頼ファイルのパス(必須)
-- モデルの指定(任意)。「carbon」なら `--model carbon`、「比較」「compare」なら `--compare` を付ける。指定が無ければ何も付けない。
+- モデルの指定(任意)。「carbon」なら `--model carbon`、「hydrogen」なら `--model hydrogen`、「比較」「compare」なら `--compare` を付ける。指定が無ければ何も付けない。
 
 すること:
 
 1. 次のコマンドを Bash で 1 回だけ実行する。Bash の `timeout` は 600000 にする。
 
    ```
-   python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' review --request '<依頼ファイルのパス>' --keychain-service '${user_config.keychain_service}' [--model carbon | --compare]
+   python3 '${CLAUDE_PLUGIN_ROOT}/scripts/gemini.py' review --request '<依頼ファイルのパス>' --keychain-service '${user_config.keychain_service}' [--model carbon | --model hydrogen | --compare]
    ```
 
 2. コマンドの標準出力と標準エラーを、そのまま返す。

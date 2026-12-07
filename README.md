@@ -8,7 +8,7 @@ Claude Code の mod(画面や動きを変える hooks プラグイン)と、作�
 |---|---|---|
 | [orca-split-editor](orca-split-editor/) | Ctrl+G か `/edit` で Orca のペインを上下に分割し、下側のエディタでプロンプトを書く。保存して閉じると書いた文がプロンプト欄に入る。`[Pasted text #N]` に折りたたまれた最後の貼り付けは、クリップボードと行数が合えば戻して開く | Orca 上の Claude Code、`$VISUAL` か `$EDITOR` |
 | [copy-block](copy-block/) | 返答の中の貼り付け用ブロック(引き継ぎ文・Slack の文面など)の右上にコピーアイコン `⧉` を出す。クリックするとブロックの中身がクリップボードに入る。対象は、行頭から始まる閉じたブロックのうち、言語指定が無いか `markdown`・`md`・`text`・`txt` のもの(箇条書きの中のブロックとコードのブロックには出さない) | ターミナルの fullscreen 表示(アイコンのクリックに使う) |
-| [gemini](gemini/) | Gemini API(`gemini-4-neon`・`gemini-4-carbon`)を、仕上げのレビュー(`gemini:gemini-reviewer`)と設計の相談(`gemini:gemini-consult`)に呼ぶ。材料のファイルを行番号付きでまとめて送り、結果をファイルに書き、1 回ごとのトークン数と概算金額を記録する。`--compare` で Neon と Carbon を同じ材料で比べる | macOS のキーチェーンに入れた Gemini API の有料キー、Python 3 |
+| [gemini](gemini/) | Gemini API(`gemini-4-neon`・`gemini-4-carbon`・`gemini-4-hydrogen`)を、仕上げのレビュー(`gemini:gemini-reviewer`)と設計の相談(`gemini:gemini-consult`)に呼ぶ。材料のファイルを行番号付きでまとめて送り、結果をファイルに書き、1 回ごとのトークン数と概算金額を記録する。`--compare` で Neon と Carbon を同じ材料で比べる | macOS のキーチェーンに入れた Gemini API の有料キー、Python 3 |
 
 ## 入れ方
 
