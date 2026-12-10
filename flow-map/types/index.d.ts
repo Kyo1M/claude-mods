@@ -88,8 +88,8 @@ declare module 'claude-code' {
       picked: string[]
       /** 主の会話のターンの実行中か */
       working: boolean
-      /** 接続した回数。ペインを自動で開くのに使う */
-      epoch: number
+      /** 作業ツリーの基準を取れたか */
+      baselineReady: boolean
     }
   }
 }

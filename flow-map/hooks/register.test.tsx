@@ -44,6 +44,8 @@ function world(on: On) {
     afterRead: undefined as ((path: string) => void) | undefined,
     /** ifVersion 付きの書き込みの回数(外れた回を含む) */
     writes: 0,
+    /** git ls-files が新しいフォルダの中に並べるファイル */
+    untrackedIn: {} as Record<string, string[]>,
   }
   const put = (path: string, text: string) => files.set(path, { text, version: version++ })
   const clock = mock.clock(on, { now: NOW })
@@ -106,7 +108,15 @@ function world(on: On) {
   on('ui.toast', () => ({ value: undefined }))
   on('process.run', (_, e) => {
     state.ran.push([...e.argv])
-    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
+    const dir = e.argv[0] === 'git' ? e.argv[e.argv.length - 1] : undefined
+    const stdout = dir ? (state.untrackedIn[dir] ?? []).map(f => `${f}\0`).join('') : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
+  })
+  on('tool.call', { tool: 'Write' }, (_, e) => {
+    const path = String((e as { file_path?: unknown }).file_path)
+    const isNew = !files.has(path)
+    put(path, String((e as { content?: unknown }).content ?? ''))
+    return { result: { type: isNew ? 'create' : 'update', filePath: path } } as never
   })
   on('prompt.submit', (_, e) => {
     state.submitted.push({ text: e.text, context: e.context })
@@ -228,17 +238,6 @@ describe('接続', () => {
     await ui.unmount()
   })
 
-  test('/clear の後も接続し直し、Claude に現在地を伝える', async ($, on) => {
-    const w = world(on)
-    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
-    await start($, w)
-    await $.session.end({ reason: 'clear', sessionId: w.state.sessionId, resume: {} } as never)
-    w.state.sessionId = 'sess2222-bbbb'
-    await w.clock.advance(600)
-    const context = await $.prompt.context({ blocks: [] })
-    expect(context.blocks.map(b => b.name)).toEqual(['flowMap'])
-    expect(context.blocks[0]?.text).toContain('離職率の分析')
-  })
 })
 
 describe('申告', () => {
@@ -297,18 +296,63 @@ describe('申告', () => {
   })
 })
 
-test('/flow init の後、Claude がフローを作らずにターンを終えたら、作成中の表示を戻す', async ($, on) => {
+test('/flow init の後、Claude が質問を返してターンを終えても、ツールを残して作成中のままにする', async ($, on) => {
   const w = world(on)
   await start($, w)
   await $.command.run({ command: 'flow', args: 'init docs/plan.md' } as never)
-  // Claude への依頼の送信はターンの空きを待つので、ここでは表示だけを見る(送信は実機で確認する)
-  const busy = await $.ui.mount(band())
-  expect((await busy.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
-  await busy.unmount()
   await endTurn($, w)
   const ui = await $.ui.mount(band())
-  expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toBe('engine')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
   await ui.unmount()
+  // 次のターンで答えを受けて作れる
+  expect(resultText(await set($, { name: 'plan', title: '計画', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/plan.flow.yaml を作り')
+})
+
+test('読めなくなったファイルが直ったら、ターンの終わりに戻る', async ($, on) => {
+  const w = world(on)
+  const path = `${DIR}/attrition.flow.yaml`
+  const good = writeFlow(sample())
+  w.put(path, good)
+  await start($, w)
+  w.put(path, `${good}<<<<<<< HEAD\n`)
+  const marked = mark($, { event: 'start', target: 'q1' })
+  await w.clock.advance(300)
+  expect(resultText(await marked)).toContain('受け付けませんでした')
+  const broken = await $.ui.mount(band())
+  expect((await broken.find({ type: 'Text' }))?.text).toMatch(/^フローを読めません/)
+  await broken.unmount()
+  w.put(path, good)
+  await endTurn($, w)
+  expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('受け付けました')
+})
+
+test('保存した接続先は、進行中のフローが複数あっても優先する', async ($, on) => {
+  const w = world(on)
+  w.put(`${DIR}/a.flow.yaml`, writeFlow(sample('A')))
+  w.put(`${DIR}/b.flow.yaml`, writeFlow(sample('B')))
+  await start($, w)
+  await $.command.run({ command: 'flow', args: 'b' } as never)
+  await start($, w)
+  const context = await $.prompt.context({ blocks: [] })
+  expect(context.blocks[0]?.text).toContain('docs/flows/b.flow.yaml')
+})
+
+test('フローが無いリポジトリでは、ツールも Claude 向けの文も出さない', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  expect(w.state.tools).toEqual([])
+  expect((await $.prompt.context({ blocks: [] })).blocks).toEqual([])
+  expect((await submit($, 'こんにちは')).context ?? []).toEqual([])
+})
+
+test('/clear の後に、新しい会話として探し直して接続する', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  // 最初の会話の時点ではフローが無く、/clear の前にほかのセッションが作った
+  w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+  await $.session.end({ reason: 'clear', sessionId: w.state.sessionId, resume: {} } as never)
+  await w.clock.advance(600)
+  expect((await $.prompt.context({ blocks: [] })).blocks.map(b => b.name)).toEqual(['flowMap'])
 })
 
 describe('自動検出', () => {
@@ -334,6 +378,35 @@ describe('自動検出', () => {
     const q1 = flow.steps[1]?.items[0]
     expect(q1?.artifacts).toEqual([])
     expect(q1?.detours[0]?.artifacts).toEqual([{ path: 'out/missing.md', auto: true }])
+  })
+})
+
+describe('自動検出(続き)', () => {
+  test('現在地が空のときに Write で作ったファイルは、次のプロンプトで Claude に申告を頼む。/flow off で取り消す', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await set($, { title: '離職率の分析(2)' })
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/out/a.md`, content: 'x' } as never)
+    await w.clock.settle()
+    const next = await submit($, '続けて')
+    expect((next.context ?? []).join('\n')).toContain('out/a.md')
+
+    await $.tool.call({ tool: 'Write', file_path: `${ROOT}/out/b.md`, content: 'x' } as never)
+    await w.clock.settle()
+    await $.command.run({ command: 'flow', args: 'off' } as never)
+    expect((await submit($, '別件')).context ?? []).toEqual([])
+  })
+
+  test('新しいフォルダの中は、.gitignore の対象を除いて拾う', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await mark($, { event: 'start', target: 'q1' })
+    w.state.changes = [{ path: 'out/', state: 'untracked' }]
+    w.state.untrackedIn = { out: ['out/report.md'] }
+    await endTurn($, w)
+    expect(w.flowAt('attrition').steps[1]?.items[0]?.artifacts).toEqual([{ path: 'out/report.md', auto: true }])
   })
 })
 
@@ -409,6 +482,20 @@ describe('表示', () => {
     await endTurn($, w)
     expect(await glows(ui)).toEqual([false])
     await ui.unmount()
+  })
+
+  test('fullscreen では、接続したフローのペインを 1 回だけ自動で開く', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    const fullscreen = { ...(band() as object), viewport: { isFullscreen: true, columns: 160, rows: 50 } } as never
+    const first = await $.ui.mount(fullscreen)
+    expect((await first.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
+    await first.unmount()
+    const second = await $.ui.mount(fullscreen)
+    await second.unmount()
+    await w.clock.settle()
+    expect(w.state.opened).toEqual(['flow-map'])
   })
 
   test('ペインの成果物のボタンでファイルを開く', async ($, on) => {

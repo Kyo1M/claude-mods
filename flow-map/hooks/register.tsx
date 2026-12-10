@@ -29,7 +29,7 @@ const stDetecting = atom({ plugin: 'flow-map', key: 'detecting' } as const, fals
 const stBaseline = atom({ plugin: 'flow-map', key: 'baseline' } as const, [])
 const stPicked = atom({ plugin: 'flow-map', key: 'picked' } as const, [])
 const stWorking = atom({ plugin: 'flow-map', key: 'working' } as const, false)
-const stEpoch = atom({ plugin: 'flow-map', key: 'epoch' } as const, 0)
+const stBaselineReady = atom({ plugin: 'flow-map', key: 'baselineReady' } as const, false)
 
 const MARK_SCHEMA = {
   type: 'object',
@@ -90,8 +90,12 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
 
 /** 登録したツールを外すための関数。再読み込みで消えるが、そのときは session.start で登録し直す */
 let disposers: (() => Promise<void>)[] = []
-/** ペインを自動で開いた接続の回数 */
-let openedEpoch = -1
+
+/**
+ * ペインを自動で開いたフローのファイル。描画の中では $.state に書けないので、モジュールの変数に持つ。
+ * 再読み込みで空に戻るので、そのときは開き直す
+ */
+const paneOpened = new Set<string>()
 
 /** 設定。register で options から決める */
 const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true }
@@ -185,7 +189,6 @@ async function addPending($: EngineInterface, text: string): Promise<void> {
 async function attach($: EngineInterface, file: string, flow: Flow, tell: 'context' | 'pending' | 'told'): Promise<void> {
   await update($, stView, (): FlowMapView => ({ kind: 'connected', file, flow }))
   await registerTools($)
-  await update($, stEpoch, n => n + 1)
   const text = contextText(flow, file)
   const told = await read($, stTold)
   // 再読み込みのように、伝えた内容が変わっていなければ伝え直さない
@@ -203,6 +206,12 @@ async function setLink($: EngineInterface, link: FlowMapLink | null): Promise<vo
   await update($, stLink, () => link, { lasts: 'transcript' })
 }
 
+/** 会話から戻った接続先が、置き場のフォルダの下のフローのファイルか */
+function isFlowLink(file: string): boolean {
+  if (file.startsWith('/') || file.split('/').includes('..') || !file.endsWith('.flow.yaml')) return false
+  return cfg.flowDirs.some(dir => file.startsWith(`${dir}/`) && !file.slice(dir.length + 1).includes('/'))
+}
+
 /** 接続の処理。会話が始まるたびに行い、何度行っても結果が変わらない */
 async function connect($: EngineInterface): Promise<void> {
   const root = await workRoot($)
@@ -213,7 +222,7 @@ async function connect($: EngineInterface): Promise<void> {
     await detach($, { kind: 'none' })
     return
   }
-  if (link?.mode === 'connected') {
+  if (link?.mode === 'connected' && isFlowLink(link.file)) {
     const loaded = await load($, root, link.file)
     if (loaded.ok) return attach($, link.file, loaded.flow, tell)
     if (!loaded.missing) return detach($, { kind: 'error', message: loaded.message })
@@ -222,7 +231,11 @@ async function connect($: EngineInterface): Promise<void> {
   const active = found.filter(f => f.loaded.ok && f.loaded.flow.status === 'active')
   if (active.length === 1) {
     const only = active[0]
-    if (only?.loaded.ok) return attach($, only.file, only.loaded.flow, tell)
+    if (only?.loaded.ok) {
+      // 再開したときに同じフローへ戻れるよう、見つけて接続したフローも会話と一緒に保存する
+      if (link === null) await setLink($, { mode: 'connected', file: only.file })
+      return attach($, only.file, only.loaded.flow, tell)
+    }
   }
   if (active.length > 1) return detach($, { kind: 'choose', count: active.length })
   const broken = found.find(f => !f.loaded.ok && !f.loaded.missing)
@@ -301,22 +314,13 @@ async function snapshot($: EngineInterface): Promise<string[] | undefined> {
   if (!status || status.unknown !== undefined) return undefined
   const { files, dirs } = addedPaths(status.changes)
   const out = [...files]
-  let budget = 200
-  const walk = async (dir: string, depth: number) => {
-    if (depth > 3 || budget <= 0) return
-    const entries = await $.fs.list(abs(root, dir)).catch(() => [])
-    for (const entry of entries) {
-      if (budget <= 0) return
-      const rel = `${dir}/${entry.name}`
-      if (entry.kind === 'file') {
-        out.push(rel)
-        budget -= 1
-      } else if (entry.kind === 'dir' && entry.name !== '.git' && entry.name !== 'node_modules') {
-        await walk(rel, depth + 1)
-      }
-    }
+  // 新しいフォルダの中は、.gitignore の対象を除いて git に並べさせる(200 件まで)
+  for (const dir of dirs) {
+    if (out.length >= files.length + 200) break
+    const listed = await $.process.run(['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', dir], { cwd: root }).catch(() => undefined)
+    if (!listed || listed.exitCode !== 0) continue
+    for (const path of listed.stdout.split('\0')) if (path !== '' && out.length < files.length + 200) out.push(path)
   }
-  for (const dir of dirs) await walk(dir, 1)
   return out
 }
 
@@ -330,16 +334,22 @@ async function declared($: EngineInterface, flow: Flow): Promise<void> {
   if (await read($, stDetecting)) return
   await update($, stDetecting, () => true)
   const files = await snapshot($)
+  // 基準を取れなかったときは、次に取れたときを基準にする(それまでのファイルを新しいものと数えない)
   await update($, stBaseline, () => files ?? [])
+  await update($, stBaselineReady, () => files !== undefined)
 }
 
 /** 拾った成果物を付ける。現在地が空なら、次のプロンプトで Claude に申告を頼む */
-async function attachFound($: EngineInterface, found: ArtifactInput[]): Promise<void> {
-  if (found.length === 0) return
+async function attachFound($: EngineInterface, found: ArtifactInput[]): Promise<boolean> {
+  if (found.length === 0) return true
   const written = await commit($, (flow, ctx) => addAutoArtifacts(flow, found, ctx))
-  if (!written.ok && written.reason === '現在地が空です') {
+  if (written.ok) return true
+  if (written.reason === '現在地が空です') {
     await addPending($, artifactAskText(found.map(a => a.path ?? a.url ?? '')))
+    return true
   }
+  // 付いている・フローが終了しているときは拾い直さない。書けなかったときは次のターンで拾い直す
+  return written.reason === 'すでに付いています' || written.reason === 'フローは終了しています'
 }
 
 async function isDetecting($: EngineInterface): Promise<boolean> {
@@ -459,8 +469,15 @@ async function afterTurn($: EngineInterface): Promise<void> {
   await update($, stWorking, () => false)
   const view = await read($, stView)
   if (view.kind === 'init') {
-    // Claude がフローを作らずにターンを終えたら、作成中の表示を戻す
-    await connect($)
+    // Claude が質問を返すなど、フローを作らずにターンを終えても、ツールを残して作成中のままにする。
+    // ほかのセッションなどでフローができていれば、それに接続する
+    const found = await scan($, await read($, stRoot))
+    if (found.some(f => f.loaded.ok)) await connect($)
+    return
+  }
+  if (view.kind === 'error') {
+    // 直されたファイルに戻る
+    await reload($)
     return
   }
   if (view.kind !== 'connected') return
@@ -471,15 +488,20 @@ async function afterTurn($: EngineInterface): Promise<void> {
   if (!(await isDetecting($))) return
   const files = await snapshot($)
   if (!files) return
+  if (!(await read($, stBaselineReady))) {
+    await update($, stBaseline, () => files)
+    await update($, stBaselineReady, () => true)
+    return
+  }
   const baseline = await read($, stBaseline)
   const picked = new Set(await read($, stPicked))
   const found = newArtifacts(baseline, files, await detectOptions($), picked)
-  await update($, stBaseline, () => files)
   await update($, stPicked, () => [])
-  await attachFound(
+  const recorded = await attachFound(
     $,
     found.map(path => ({ path })),
   )
+  await update($, stBaseline, () => (recorded ? files : files.filter(f => !found.includes(f))))
 }
 
 /** Write が新しく作ったファイルを、成果物として付ける */
@@ -507,7 +529,7 @@ async function afterBash($: EngineInterface, command: string, output: string): P
 async function promptExtras($: EngineInterface): Promise<string[]> {
   const view = await read($, stView)
   const pendingFirst = await read($, stPending)
-  if (view.kind !== 'connected' && pendingFirst.length === 0) return []
+  if (view.kind !== 'connected' && view.kind !== 'error' && pendingFirst.length === 0) return []
   const flow = await reload($)
   const extra: string[] = []
   const now = await read($, stView)
@@ -518,7 +540,8 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
       extra.push(summary)
       await update($, stTold, () => summary)
     }
-    if ((await read($, stTurns)) >= STALE_TURNS && !(await read($, stNudged))) {
+    // 促すのは、このセッションで申告を始めた後だけ(別件のセッションでは促さない)
+    if ((await read($, stDetecting)) && (await read($, stTurns)) >= STALE_TURNS && !(await read($, stNudged))) {
       extra.push(reminderText(flow))
       await update($, stNudged, () => true)
     }
@@ -629,10 +652,13 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'flow' }, async ($, e) => {
     const args = e.args.trim()
     const root = (await read($, stRoot)) || (await workRoot($))
+    await update($, stRoot, () => root)
     if (args === 'off') {
       await setLink($, { mode: 'off' })
       await detach($, { kind: 'none' })
       await update($, stDetecting, () => false)
+      await update($, stPending, () => [])
+      await update($, stTold, () => '')
       await $.ui.close({ id: PANE }).catch(() => undefined)
       return { text: 'このセッションの接続を外しました(ファイルは変えていません)。' }
     }
@@ -647,6 +673,9 @@ export const register: Register = (on, options) => {
       return { text: 'フローを作る依頼を Claude に送りました。' }
     }
     if (args === '') {
+      if ((await read($, stView)).kind === 'error') await connect($)
+      // ペインを開く前に、ほかのセッションやブランチの切り替えで変わったファイルを読み直す
+      await reload($)
       const view = await read($, stView)
       if (view.kind === 'connected') {
         await $.ui.open({ id: PANE, title: view.flow.title })
@@ -655,7 +684,7 @@ export const register: Register = (on, options) => {
       const found = await scan($, root)
       const flows = found.filter(f => f.loaded.ok).map(f => ({ name: f.name, title: f.loaded.ok ? f.loaded.flow.title : '', status: f.loaded.ok ? f.loaded.flow.status : '' }))
       const onlyActive = found.filter(f => f.loaded.ok && f.loaded.flow.status === 'active')
-      if (onlyActive.length === 1 && onlyActive[0] && view.kind !== 'error') return connectTo($, root, onlyActive[0].file)
+      if (onlyActive.length === 1 && onlyActive[0]) return connectTo($, root, onlyActive[0].file)
       if (flows.length === 0) return { text: view.kind === 'error' ? view.message : 'フローがありません。/flow init [文書] で作ります。' }
       return { text: `接続するフローを選びます。\n${chooseText(flows)}` }
     }
@@ -677,12 +706,14 @@ export const register: Register = (on, options) => {
     if (view.kind === 'error') return drawLine(els, view.message, COLOR.amber)
     if (view.kind === 'init') return drawLine(els, 'フローを作成中 (/flow init)')
     if (view.kind !== 'connected') return next(e)
-    const epoch = await read($, stEpoch)
-    if (cfg.autoOpen && e.viewport?.isFullscreen === true && openedEpoch !== epoch) {
-      openedEpoch = epoch
+    // ペインを自動で開くのは、会話の中でそのフローに初めて接続したときだけ(閉じた後に開き直さない)
+    if (cfg.autoOpen && e.viewport?.isFullscreen === true && !paneOpened.has(view.file)) {
+      paneOpened.add(view.file)
       void $.ui.open({ id: PANE, title: view.flow.title }).catch(() => undefined)
     }
-    return drawBand(els, { flow: view.flow, width: e.props.bodyColumns, turns: await read($, stTurns), working: e.props.isWorking })
+    // 「申告 N ターン前」は、このセッションで申告を始めた後だけ出す
+    const turns = (await read($, stDetecting)) ? await read($, stTurns) : 0
+    return drawBand(els, { flow: view.flow, width: e.props.bodyColumns, turns, working: e.props.isWorking })
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

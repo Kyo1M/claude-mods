@@ -101,14 +101,18 @@ export function readFlow(text: string): ReadResult {
   }
 
   const sessions: SessionEntry[] = []
-  for (const raw of asList(root.sessions)) {
+  const rawSessions = asList(root.sessions)
+  if (!rawSessions) return fail(root, 'sessions がリストではありません')
+  for (const raw of rawSessions) {
     if (!isMap(raw) || typeof raw.id !== 'string') return fail(raw, 'sessions の行に id がありません')
     sessions.push({ id: raw.id, started: optionalString(raw.started) })
   }
 
   const warnings: string[] = []
   const log: LogEntry[] = []
-  for (const raw of asList(root.log)) {
+  const rawLog = asList(root.log)
+  if (!rawLog) return fail(root, 'log がリストではありません')
+  for (const raw of rawLog) {
     if (!isMap(raw)) return fail(root, 'log の行がマップではありません')
     if (!isOneOf(raw.event, LOG_EVENTS)) return fail(raw, `log の event が決めた値のどれでもありません(${String(raw.event)})`)
     const entry: LogEntry = {
@@ -150,7 +154,9 @@ function readRow(raw: YamlValue, ids: Set<string>): RowRead {
   const artifacts = readArtifacts(raw.artifacts)
   if (!artifacts.ok) return { ok: false, at: raw, reason: `${id} の ${artifacts.reason}` }
   const detours: Detour[] = []
-  for (const rawDetour of asList(raw.detours)) {
+  const rawDetours = asList(raw.detours)
+  if (!rawDetours) return { ok: false, at: raw, reason: `${id} の detours がリストではありません` }
+  for (const rawDetour of rawDetours) {
     if (!isMap(rawDetour)) return { ok: false, at: raw, reason: `${id} の detours の行がマップではありません` }
     if (typeof rawDetour.id !== 'string' || rawDetour.id === '') return { ok: false, at: rawDetour, reason: '横道に id がありません' }
     if (ids.has(rawDetour.id)) return { ok: false, at: rawDetour, reason: `id ${rawDetour.id} が重複しています` }
@@ -185,7 +191,9 @@ function readRow(raw: YamlValue, ids: Set<string>): RowRead {
 
 function readArtifacts(raw: YamlValue | undefined): { ok: true; list: Artifact[] } | { ok: false; reason: string } {
   const list: Artifact[] = []
-  for (const entry of asList(raw)) {
+  const entries = asList(raw)
+  if (!entries) return { ok: false, reason: 'artifacts がリストではありません' }
+  for (const entry of entries) {
     if (!isMap(entry)) return { ok: false, reason: 'artifacts の行がマップではありません' }
     const path = typeof entry.path === 'string' ? entry.path : undefined
     const url = typeof entry.url === 'string' ? entry.url : undefined
@@ -671,6 +679,7 @@ export function autoTarget(flow: Flow): AutoTarget | undefined {
 
 /** 自動で拾った成果物を付ける。現在地が空なら受け付けない */
 export function addAutoArtifacts(flow: Flow, found: readonly ArtifactInput[], ctx: Context): Outcome {
+  if (flow.status === 'closed') return { ok: false, reason: 'フローは終了しています' }
   const target = autoTarget(flow)
   if (!target) return { ok: false, reason: '現在地が空です' }
   const checked = checkArtifacts(found)
@@ -690,6 +699,7 @@ export function addAutoArtifacts(flow: Flow, found: readonly ArtifactInput[], ct
 
 /** skill の起動を経路に残す */
 export function logSkill(flow: Flow, skill: string, ctx: Context): Outcome {
+  if (flow.status === 'closed') return { ok: false, reason: 'フローは終了しています' }
   return finish(flow, ctx, [entry(ctx, 'skill', flow.current, skill, '')])
 }
 
@@ -709,8 +719,10 @@ function optionalString(value: YamlValue | undefined): string {
   return ''
 }
 
-function asList(value: YamlValue | undefined): YamlValue[] {
-  return Array.isArray(value) ? value : []
+/** 省いたキーは空のリストにする。リスト以外の値は undefined(崩れたファイルとして断る) */
+function asList(value: YamlValue | undefined): YamlValue[] | undefined {
+  if (value === undefined || value === null) return []
+  return Array.isArray(value) ? value : undefined
 }
 
 /** ミリ秒の時刻を、時間帯つきの ISO 8601 にする(`2026-12-11T09:48:00+09:00`) */

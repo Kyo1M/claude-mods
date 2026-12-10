@@ -393,3 +393,11 @@ test('時刻を時間帯つきで書く', () => {
   expect(isoLocal(Date.UTC(2026, 11, 11, 0, 48, 5), 540)).toBe('2026-12-11T09:48:05+09:00')
   expect(isoLocal(Date.UTC(2026, 0, 1, 3, 0, 0), -300)).toBe('2025-12-31T22:00:00-05:00')
 })
+
+test('リストのはずのキーがマップなら、崩れたファイルとして断る', () => {
+  const text = writeFlow(made()).replace(/sessions:\n  - id: ("[^"]*")\n    started: ("[^"]*")/, 'sessions:\n  id: $1\n  started: $2')
+  expect(text).toContain('sessions:\n  id:')
+  const read = readFlow(text)
+  expect(read.ok).toBe(false)
+  if (!read.ok) expect(read.reason).toContain('sessions')
+})
