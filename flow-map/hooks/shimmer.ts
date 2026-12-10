@@ -2,11 +2,21 @@
  * 表示幅の計算と、光が流れる行の文字ごとの色。
  */
 
-/** 1 文字(コードポイント)が端末で占める桁数。全角は 2、結合文字は 0 */
+/** 2 桁で描かれる絵文字のうち、U+1F000 より前にあるもの(Emoji_Presentation の文字) */
+const NARROW_PLANE_EMOJI: readonly (readonly [number, number])[] = [
+  [0x231a, 0x231b], [0x23e9, 0x23ec], [0x23f0, 0x23f0], [0x23f3, 0x23f3], [0x25fd, 0x25fe], [0x2614, 0x2615],
+  [0x2648, 0x2653], [0x267f, 0x267f], [0x2693, 0x2693], [0x26a1, 0x26a1], [0x26aa, 0x26ab], [0x26bd, 0x26be],
+  [0x26c4, 0x26c5], [0x26ce, 0x26ce], [0x26d4, 0x26d4], [0x26ea, 0x26ea], [0x26f2, 0x26f3], [0x26f5, 0x26f5],
+  [0x26fa, 0x26fa], [0x26fd, 0x26fd], [0x2705, 0x2705], [0x270a, 0x270b], [0x2728, 0x2728], [0x274c, 0x274c],
+  [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797], [0x27b0, 0x27b0], [0x27bf, 0x27bf],
+  [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55],
+]
+
+/** 1 文字(コードポイント)が端末で占める桁数。全角と絵文字は 2、結合文字は 0 */
 export function charWidth(codePoint: number): number {
   if (codePoint === 0) return 0
   if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) return 0
-  if ((codePoint >= 0x300 && codePoint <= 0x36f) || (codePoint >= 0x200b && codePoint <= 0x200f) || codePoint === 0xfe0f) return 0
+  if ((codePoint >= 0x300 && codePoint <= 0x36f) || (codePoint >= 0x200b && codePoint <= 0x200f) || codePoint === 0xfe0f || codePoint === 0x3099 || codePoint === 0x309a) return 0
   if (
     (codePoint >= 0x1100 && codePoint <= 0x115f) ||
     (codePoint >= 0x2e80 && codePoint <= 0x303e) ||
@@ -19,8 +29,17 @@ export function charWidth(codePoint: number): number {
     (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
     (codePoint >= 0xff00 && codePoint <= 0xff60) ||
     (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+    NARROW_PLANE_EMOJI.some(([from, to]) => codePoint >= from && codePoint <= to) ||
+    codePoint === 0x1f004 ||
+    codePoint === 0x1f0cf ||
+    codePoint === 0x1f18e ||
+    (codePoint >= 0x1f191 && codePoint <= 0x1f19a) ||
+    (codePoint >= 0x1f200 && codePoint <= 0x1f2ff) ||
     (codePoint >= 0x1f300 && codePoint <= 0x1f64f) ||
+    (codePoint >= 0x1f680 && codePoint <= 0x1f6ff) ||
+    (codePoint >= 0x1f7e0 && codePoint <= 0x1f7eb) ||
     (codePoint >= 0x1f900 && codePoint <= 0x1f9ff) ||
+    (codePoint >= 0x1fa70 && codePoint <= 0x1faff) ||
     (codePoint >= 0x20000 && codePoint <= 0x3fffd)
   ) {
     return 2

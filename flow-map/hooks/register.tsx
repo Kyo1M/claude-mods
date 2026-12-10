@@ -5,15 +5,17 @@
  */
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { FlowMapLink, FlowMapView } from '../types'
+import type { FlowMapFault, FlowMapLink, FlowMapMove, FlowMapSelection, FlowMapView } from '../types'
 import { addedPaths, fromWrite, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
 import type { DetectOptions } from './detect'
 import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
 import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
 import { artifactAskText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
+import { currentTarget, graphHeight, graphModel, stepIndex } from './layout'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
+import type { MoveButton } from './view'
 
 const PANE = 'flow-map'
 
@@ -30,6 +32,13 @@ const stBaseline = atom({ plugin: 'flow-map', key: 'baseline' } as const, [])
 const stPicked = atom({ plugin: 'flow-map', key: 'picked' } as const, [])
 const stWorking = atom({ plugin: 'flow-map', key: 'working' } as const, false)
 const stBaselineReady = atom({ plugin: 'flow-map', key: 'baselineReady' } as const, false)
+const stSelected = atom({ plugin: 'flow-map', key: 'selected' } as const, { kind: 'none' }, { shape: 'selected-1' })
+const stFocus = atom({ plugin: 'flow-map', key: 'focus' } as const, '')
+const stMove = atom({ plugin: 'flow-map', key: 'move' } as const, { seq: 0, kind: 'current' }, { shape: 'move-1' })
+const stFault = atom({ plugin: 'flow-map', key: 'fault' } as const, null, { shape: 'fault-1' })
+
+/** ほかのセッションの更新を拾う間隔 */
+const POLL_MS = 3000
 
 const MARK_SCHEMA = {
   type: 'object',
@@ -97,13 +106,22 @@ let disposers: (() => Promise<void>)[] = []
  */
 const paneOpened = new Set<string>()
 
+/** ほかのセッションの更新を拾うタイマーと、最後に読んだファイルの版。再読み込みで止まり、空に戻る */
+let poll: Timer | undefined
+let seenVersion: number | undefined
+/** 接続していない・読めない間に、定期の確認で最後に見た接続先の版 */
+let polledVersion: number | undefined
+/** 最後に接続したフローのファイル。別のフローに接続し直したときだけペインの選択と図の位置を戻す */
+let paneFile: string | undefined
+
 /** 設定。register で options から決める */
 const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true }
 
 // ------------------------------------------------------------ 小さな道具
 
 async function ctxOf($: EngineInterface): Promise<Context> {
-  return { now: isoLocal(await $.clock.now()), session: (await $.session.id()).slice(0, 8) }
+  const id = await $.session.id()
+  return { now: isoLocal(await $.clock.now()), session: id.slice(0, 8), full: id }
 }
 
 const abs = (root: string, file: string) => `${root}/${file}`
@@ -187,7 +205,12 @@ async function addPending($: EngineInterface, text: string): Promise<void> {
 
 /** フローに接続する。表示・ツール・Claude 向けの文を整える */
 async function attach($: EngineInterface, file: string, flow: Flow, tell: 'context' | 'pending' | 'told'): Promise<void> {
+  // 別のフローに接続し直したときは、ペインで選んでいる箱と図の位置の基準を戻す
+  // (読めない状態や一時的に無かった状態から同じフローに戻ったときは戻さない)
+  if (paneFile !== undefined && paneFile !== file) await resetPane($)
+  paneFile = file
   await update($, stView, (): FlowMapView => ({ kind: 'connected', file, flow }))
+  syncPoll($)
   await registerTools($)
   const text = contextText(flow, file)
   const told = await read($, stTold)
@@ -199,7 +222,62 @@ async function attach($: EngineInterface, file: string, flow: Flow, tell: 'conte
 
 async function detach($: EngineInterface, view: FlowMapView): Promise<void> {
   await update($, stView, () => view)
+  syncPoll($)
   await dropTools()
+}
+
+async function resetPane($: EngineInterface): Promise<void> {
+  await update($, stSelected, (): FlowMapSelection => ({ kind: 'none' }))
+  await update($, stFocus, () => '')
+  await update($, stFault, () => null)
+  // 図の部品が前のフローでの位置を引き継がないよう、現在地に寄せる指示を出す
+  await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, kind: 'current' }))
+}
+
+/**
+ * ほかのセッションの更新を拾うタイマーを、接続の状態に合わせて始める・止める。
+ * 接続中と読めない状態の間だけ動かし、タイマーは 1 つだけにする
+ */
+function syncPoll($: EngineInterface): void {
+  void (async () => {
+    const view = await read($, stView)
+    const link = await read($, stLink)
+    // 接続先のファイルが一時的に見つからない・読めない間も、戻ったら接続し直せるよう確認を続ける
+    const wanted = view.kind === 'connected' || view.kind === 'error' || link?.mode === 'connected'
+    // 接続の処理のたびに作り直す(止まったタイマーや、古い $ を持ったタイマーを残さない)
+    poll?.cancel()
+    poll = undefined
+    if (wanted) {
+      poll = $.clock.every(POLL_MS, () => {
+        void serial(() => pollOnce($)).catch(() => undefined)
+      })
+    }
+  })().catch(() => undefined)
+}
+
+/** 版が変わっていれば(版が返らなければ毎回)読み直す。読めない状態からも戻す */
+async function pollOnce($: EngineInterface): Promise<void> {
+  const view = await read($, stView)
+  if (view.kind === 'connected') {
+    const root = await read($, stRoot)
+    const stat = await $.fs.stat(abs(root, view.file)).catch(() => undefined)
+    if (stat?.version !== undefined && stat.version === seenVersion) return
+    await reload($)
+    return
+  }
+  // 読めない間・接続先が見つからない間は、接続先のファイルが変わったときだけ接続し直す
+  // (毎回の接続の処理は、会話と置き場を読み直すので重い)
+  const link = await read($, stLink)
+  if (link?.mode !== 'connected' || !isFlowLink(link.file)) {
+    if (view.kind === 'error') await reload($)
+    return
+  }
+  const root = await read($, stRoot)
+  const stat = await $.fs.stat(abs(root, link.file)).catch(() => undefined)
+  if (stat === undefined) return
+  if (stat.version !== undefined && stat.version === polledVersion) return
+  polledVersion = stat.version
+  await connect($)
 }
 
 async function setLink($: EngineInterface, link: FlowMapLink | null): Promise<void> {
@@ -255,16 +333,21 @@ async function reload($: EngineInterface): Promise<Flow | undefined> {
   const root = await read($, stRoot)
   const loaded = await load($, root, view.file)
   if (loaded.ok) {
-    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow)) await update($, stView, (): FlowMapView => ({ kind: 'connected', file: view.file, flow: loaded.flow }))
+    seenVersion = loaded.version
+    // 読んでいる間に別のフローへの接続や /flow off があったときは、その結果を上書きしない
+    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow))
+      await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'connected', file: view.file, flow: loaded.flow } : now))
     return loaded.flow
   }
   if (loaded.missing) {
     await connect($)
     return undefined
   }
-  await update($, stView, (): FlowMapView => ({ kind: 'error', message: loaded.message }))
+  await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'error', message: loaded.message } : now))
   return undefined
 }
+
+const sameFile = (view: FlowMapView, file: string) => view.kind === 'connected' && view.file === file
 
 type Written = { ok: true; flow: Flow; outcome: Outcome } | { ok: false; reason: string; flow?: Flow }
 
@@ -293,6 +376,7 @@ function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcom
       } else {
         const written = await $.fs.write(path, text, { ifVersion: loaded.version })
         if (!written.isSet) continue
+        seenVersion = written.version
       }
       await update($, stView, (): FlowMapView => ({ kind: 'connected', file: view.file, flow: outcome.flow }))
       return { ok: true, flow: outcome.flow, outcome }
@@ -464,6 +548,37 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
 }
 
 
+/**
+ * 図を動かすボタン。[◀ 前]・[次 ▶] は注目の工程を隣に移し、[現在地] は現在地に寄せ、[▲]・[▼] は図の行数の半分だけ動かす。
+ * fullscreen でない表示(マウスが届かない)では、動かした先の工程(現在地なら現在地の箱)を選ぶ
+ */
+async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, graphHeight: number, selects: boolean): Promise<void> {
+  const model = graphModel(flow)
+  const target = currentTarget(model)
+  // 通し番号は書く時点の値から進める(続けて押したときに 1 回分が消えないように)
+  let move: { kind: 'current' } | { kind: 'step'; step: string } | { kind: 'scroll'; rows: number }
+  let select: FlowMapSelection | undefined
+  if (button === 'prev' || button === 'next') {
+    const focus = (await read($, stFocus)) || target?.step || ''
+    const at = Math.max(0, stepIndex(model, focus))
+    const index = Math.min(Math.max(0, at + (button === 'prev' ? -1 : 1)), model.steps.length - 1)
+    const step = model.steps[index]?.id
+    if (step === undefined) return
+    await update($, stFocus, () => step)
+    move = { kind: 'step', step }
+    select = { kind: 'box', id: step }
+  } else if (button === 'current') {
+    if (target) await update($, stFocus, () => target.step)
+    move = { kind: 'current' }
+    select = target ? { kind: 'box', id: target.box } : undefined
+  } else {
+    const half = Math.max(1, Math.floor((graphHeight - 1) / 2))
+    move = { kind: 'scroll', rows: button === 'up' ? -half : half }
+  }
+  await update($, stMove, (prev): FlowMapMove => ({ ...move, seq: prev.seq + 1 }))
+  if (selects && select) await update($, stSelected, () => select)
+}
+
 /** 主の会話のターンの終わり:光を止め、申告からのターン数を数え、作業ツリーの新しいファイルを拾う */
 async function afterTurn($: EngineInterface): Promise<void> {
   await update($, stWorking, () => false)
@@ -473,14 +588,14 @@ async function afterTurn($: EngineInterface): Promise<void> {
   if (view.kind === 'init') return
   if (view.kind === 'error') {
     // 直されたファイルに戻る
-    await reload($)
+    await serial(() => reload($))
     return
   }
   if (view.kind !== 'connected') return
   const marked = await read($, stMarkedTurn)
   await update($, stMarkedTurn, () => false)
   await update($, stTurns, n => (marked ? 0 : n + 1))
-  await reload($)
+  await serial(() => reload($))
   if (!(await isDetecting($))) return
   const files = await snapshot($)
   if (!files) return
@@ -526,7 +641,7 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
   const view = await read($, stView)
   const pendingFirst = await read($, stPending)
   if (view.kind !== 'connected' && view.kind !== 'error' && pendingFirst.length === 0) return []
-  const flow = await reload($)
+  const flow = await serial(() => reload($))
   const extra: string[] = []
   const now = await read($, stView)
   if (flow && now.kind === 'connected') {
@@ -662,6 +777,7 @@ export const register: Register = (on, options) => {
       const doc = args.slice('init'.length).trim() || undefined
       await setLink($, null)
       await update($, stView, (): FlowMapView => ({ kind: 'init' }))
+      syncPoll($)
       await update($, stDetecting, () => false)
       await registerTools($)
       // 待つと、このコマンドが握っているターンを待つことになるので、送るだけにする(返す前に送るのは同意の条件)
@@ -669,9 +785,10 @@ export const register: Register = (on, options) => {
       return { text: 'フローを作る依頼を Claude に送りました。' }
     }
     if (args === '') {
+      await update($, stFault, () => null)
       if ((await read($, stView)).kind === 'error') await connect($)
       // ペインを開く前に、ほかのセッションやブランチの切り替えで変わったファイルを読み直す
-      await reload($)
+      await serial(() => reload($))
       const view = await read($, stView)
       if (view.kind === 'connected') {
         await $.ui.open({ id: PANE, title: view.flow.title })
@@ -712,6 +829,29 @@ export const register: Register = (on, options) => {
     return drawBand(els, { flow: view.flow, width: e.props.bodyColumns, turns, working: e.props.isWorking })
   })
 
+  // 図の部品から:押した箱と、ドラッグを終えたときの注目の工程
+  on('ui.message', { requestId: PANE }, async ($, e, next) => {
+    if (e.element !== 'graph') return next(e)
+    const data = (e.data ?? {}) as { type?: unknown; id?: unknown; step?: unknown }
+    if (data.type === 'select') {
+      const id = typeof data.id === 'string' ? data.id : null
+      await update($, stSelected, (): FlowMapSelection => (id ? { kind: 'box', id } : { kind: 'none' }))
+    } else if (data.type === 'focus' && typeof data.step === 'string') {
+      const step = data.step
+      await update($, stFocus, () => step)
+    }
+    return {}
+  })
+
+  // 図の部品が外されたら、そのフローの版の間は図の代わりに 1 行を出す
+  on('ui.fault', { requestId: PANE }, async ($, e, next) => {
+    if (e.element === 'graph') {
+      const view = await read($, stView)
+      if (view.kind === 'connected') await update($, stFault, (): FlowMapFault => ({ reason: e.reason, updated: view.flow.updated }))
+    }
+    return next(e)
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     if (e.surface !== 'terminal') {
       const { Box } = $.ui.resolve(e)
@@ -719,6 +859,7 @@ export const register: Register = (on, options) => {
     }
     const els = $.ui.resolve(e)
     const view = await read($, stView)
+    const fault = await read($, stFault)
     if (view.kind === 'connected') {
       return drawPane(els, {
         flow: view.flow,
@@ -726,8 +867,23 @@ export const register: Register = (on, options) => {
         width: e.props.bodyColumns,
         rows: e.props.scroll.bodyRows,
         working: await read($, stWorking),
+        selected: await read($, stSelected),
+        move: await read($, stMove),
+        fault: fault !== null && fault.updated === view.flow.updated ? fault.reason : undefined,
         onOpen: artifact => {
           void openArtifact($, artifact)
+        },
+        onSelect: selection => {
+          void update($, stSelected, () => selection)
+        },
+        onMove: button => {
+          void moveGraph($, button, view.flow, graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
+        },
+        onCopy: text => {
+          void $.ui
+            .copy({ text })
+            .then(result => $.ui.toast(result.isCopied ? `コピーしました: ${text}` : `コピーできませんでした: ${text}`))
+            .catch(() => undefined)
         },
       })
     }

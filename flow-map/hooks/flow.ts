@@ -45,8 +45,8 @@ export const DETOUR_STATUSES: readonly DetourStatus[] = ['open', 'closed']
 export const MARK_EVENTS: readonly MarkEvent[] = ['start', 'done', 'skip', 'reopen', 'detour_open', 'detour_close', 'artifact_add', 'artifact_remove']
 export const LOG_EVENTS: readonly LogEvent[] = [...MARK_EVENTS, 'init', 'add', 'edit', 'status', 'artifact', 'skill', 'session']
 
-/** 更新に使う、いまの日時(時間帯つき)と、セッションの ID の先頭 8 桁 */
-export type Context = { now: string; session: string }
+/** 更新に使う、いまの日時(時間帯つき)と、セッションの ID の先頭 8 桁。full は完全な ID */
+export type Context = { now: string; session: string; full?: string }
 
 export type Accepted = { ok: true; flow: Flow; detourId?: string }
 export type Rejected = { ok: false; reason: string }
@@ -105,7 +105,8 @@ export function readFlow(text: string): ReadResult {
   if (!rawSessions) return fail(root, 'sessions がリストではありません')
   for (const raw of rawSessions) {
     if (!isMap(raw) || typeof raw.id !== 'string') return fail(raw, 'sessions の行に id がありません')
-    sessions.push({ id: raw.id, started: optionalString(raw.started) })
+    const full = optionalString(raw.full)
+    sessions.push({ id: raw.id, ...(full !== '' ? { full } : {}), started: optionalString(raw.started) })
   }
 
   const warnings: string[] = []
@@ -234,7 +235,7 @@ export function writeFlow(flow: Flow): string {
     current: flow.current,
     updated: flow.updated,
     steps: flow.steps.map(step => ({ ...row(step), items: step.items.length === 0 ? undefined : step.items.map(row) })),
-    sessions: flow.sessions.map(s => ({ id: s.id, started: s.started })),
+    sessions: flow.sessions.map(s => ({ id: s.id, full: s.full, started: s.started })),
     log: flow.log.map(entry => ({ ...entry })),
   }
   return stringifyYaml(value as unknown as YamlMap)
@@ -315,13 +316,17 @@ export function settle(flow: Flow): Flow {
 
 /**
  * そのセッションの最初の更新のときに、セッションを sessions に加え、経路に残す。
- * 同じセッションの ID がすでにあれば何もしない。
+ * 同じセッションの ID がすでにあれば加えない(完全な ID が無ければ補う)。
  */
 export function touchSession(flow: Flow, ctx: Context): Flow {
-  if (flow.sessions.some(s => s.id === ctx.session)) return flow
+  const known = flow.sessions.find(s => s.id === ctx.session)
+  if (known) {
+    if (known.full !== undefined || ctx.full === undefined) return flow
+    return { ...flow, sessions: flow.sessions.map(s => (s === known ? { id: s.id, full: ctx.full, started: s.started } : s)) }
+  }
   return {
     ...flow,
-    sessions: [...flow.sessions, { id: ctx.session, started: ctx.now }],
+    sessions: [...flow.sessions, { id: ctx.session, ...(ctx.full !== undefined ? { full: ctx.full } : {}), started: ctx.now }],
     log: [...flow.log, entry(ctx, 'session', '', '', '')],
   }
 }

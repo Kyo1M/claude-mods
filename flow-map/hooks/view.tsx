@@ -5,22 +5,17 @@
 
 import type { Elements, RenderElement } from 'claude-code'
 
-import type { Artifact, Detour, Flow, Item } from './flow'
-import { bandLeft, bandModel, EVENT_LABEL, itemCount, KIND_LABEL, MARK, position, sessionLabel, shortTime, STALE_TURNS } from './summary'
+import type { FlowMapMove, FlowMapSelection } from '../types'
+import { findDetour, findRow } from './flow'
+import type { Artifact, Detour, Flow, Item, LogEntry, Step } from './flow'
+import { graphHeight, graphModel } from './layout'
+import { COLOR, STATUS_COLOR } from './palette'
+import { bandLeft, bandModel, EVENT_LABEL, itemCount, KIND_LABEL, MARK, sessionLabel, shortTime, STALE_TURNS } from './summary'
 import type { Band } from './summary'
 
+export { COLOR } from './palette'
+
 export type Els = Elements['terminal']
-
-export const COLOR = {
-  done: '#8fbf7f',
-  accent: '#7fb8ff',
-  glow: '#f2f8ff',
-  gray: '#7c818c',
-  amber: '#e8a93a',
-  amberGlow: '#fff3d6',
-} as const
-
-const STATUS_COLOR = { done: COLOR.done, doing: COLOR.accent, todo: COLOR.gray, skipped: COLOR.gray } as const
 
 // ---------------------------------------------------------------- 1 行表示
 
@@ -79,13 +74,23 @@ export function drawLine(els: Els, text: string, color: string = COLOR.gray): Re
 
 // ---------------------------------------------------------------- ペイン
 
+/** 図を動かすボタン */
+export type MoveButton = 'prev' | 'current' | 'next' | 'up' | 'down'
+
 export type PaneArgs = {
   flow: Flow
   file: string
   width: number
   rows: number
   working: boolean
+  selected: FlowMapSelection
+  move: FlowMapMove
+  /** 図の部品が外された理由(このフローの版で外されたときだけ) */
+  fault: string | undefined
   onOpen: (artifact: Artifact) => void
+  onSelect: (selection: FlowMapSelection) => void
+  onMove: (button: MoveButton) => void
+  onCopy: (text: string) => void
 }
 
 /** 成果物のボタンの名前。ラベル、ファイル名、PR の番号の順に選ぶ */
@@ -96,138 +101,249 @@ export function artifactLabel(artifact: Artifact): string {
   return pr ? `PR #${pr[1]}` : (artifact.url ?? '')
 }
 
+/** 見出しに出すセッションの印。5 つ以上なら新しい 4 つと、残りの数 */
+export function sessionMarks(flow: Flow): { shown: { id: string; label: string; index: number }[]; rest: number } {
+  const all = flow.sessions.map((s, index) => ({ id: s.id, label: `S${index + 1}`, index }))
+  if (all.length <= 4) return { shown: all, rest: 0 }
+  return { shown: all.slice(-4), rest: all.length - 4 }
+}
+
+const MOVE_BUTTONS: { key: MoveButton; label: string; hotkey: string }[] = [
+  { key: 'prev', label: '[◀ 前]', hotkey: 'p' },
+  { key: 'current', label: '[現在地]', hotkey: 'c' },
+  { key: 'next', label: '[次 ▶]', hotkey: 'n' },
+  { key: 'up', label: '[▲]', hotkey: 'k' },
+  { key: 'down', label: '[▼]', hotkey: 'j' },
+]
+
+function logLine(flow: Flow, entry: LogEntry): string {
+  return `${shortTime(entry.at)} ${sessionLabel(flow, entry.session)} ${EVENT_LABEL[entry.event]}  ${entry.title}${entry.note ? `(${entry.note})` : ''}`
+}
+
+function startedBy(flow: Flow, detour: Detour): string {
+  const opened = flow.log.find(entry => entry.event === 'detour_open' && entry.target === detour.id)
+  return opened ? `${sessionLabel(flow, opened.session)} で開始` : ''
+}
+
+/** 選んでいる箱の題(区切りの線に出す) */
+function selectionTitle(flow: Flow, selected: FlowMapSelection): string | undefined {
+  if (selected.kind === 'box') return findRow(flow, selected.id)?.step.title ?? findDetour(flow, selected.id)?.detour.title
+  if (selected.kind === 'session') {
+    const index = flow.sessions.findIndex(s => s.id === selected.id)
+    return index < 0 ? undefined : `S${index + 1}`
+  }
+  if (selected.kind === 'sessions') return 'セッション'
+  return undefined
+}
+
 export function drawPane(els: Els, args: PaneArgs): RenderElement {
   const { Box, Text, Button, Client } = els
   const { flow } = args
-  const here = position(flow)
-  const glowId = here.detour?.id ?? here.row?.id
-  const lines: RenderElement[] = []
-  // 線・印・矢印・ボタンは縮めず、題と結果だけを幅に合わせて切る(縮めると折り返して行が崩れる)
   const fix = (node: RenderElement) => <Box flexShrink={0}>{node}</Box>
-  const fit = (node: RenderElement, shrink = 1) => <Box flexShrink={shrink}>{node}</Box>
+  const gray = (text: string, key?: string) => (
+    <Text color={COLOR.gray} wrap="truncate-end" {...(key ? { key } : {})}>
+      {text}
+    </Text>
+  )
 
-  const artifacts = (ownerId: string, list: Artifact[]) =>
-    list.map((artifact, index) => (
-      <Box marginLeft={1} flexShrink={0}>
-        <Button key={`art:${ownerId}:${index}`} plain dimColor={artifact.auto === true} label={artifactLabel(artifact)} onPress={() => args.onOpen(artifact)} />
+  const artifactRow = (ownerId: string, list: Artifact[], indent: string) =>
+    list.length === 0 ? null : (
+      <Box flexDirection="row" flexWrap="wrap">
+        {fix(<Text color={COLOR.gray}>{`${indent}成果物:`}</Text>)}
+        {list.map((artifact, index) => (
+          <Box marginLeft={1} flexShrink={0}>
+            <Button key={`art:${ownerId}:${index}`} plain dimColor={artifact.auto === true} label={artifactLabel(artifact)} onPress={() => args.onOpen(artifact)} />
+          </Box>
+        ))}
       </Box>
-    ))
-
-  const title = (id: string, text: string, color: string, bold: boolean, isDetour: boolean) =>
-    fit(
-    id === glowId ? (
-      <Client
-        key={`glow:${id}`}
-        module="./glow.tsx"
-        props={{ text, active: args.working, base: color, highlight: isDetour ? COLOR.amberGlow : COLOR.glow, bold }}
-      />
-    ) : (
-      <Text color={color} bold={bold} wrap="truncate-end">
-        {text}
-      </Text>
-    ),
     )
 
-  const startedBy = (detour: Detour) => {
-    const opened = flow.log.find(entry => entry.event === 'detour_open' && entry.target === detour.id)
-    return opened ? `${sessionLabel(flow, opened.session)} で開始` : ''
+  const detourLines = (detour: Detour, indent: string): RenderElement[] => {
+    const isOpen = detour.status === 'open'
+    const meta = [KIND_LABEL[detour.kind], startedBy(flow, detour)].filter(Boolean).join('・')
+    const out: RenderElement[] = [<Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}↳ ${detour.title}(${meta})`}</Text>]
+    if (!isOpen && detour.result) out.push(<Text color={COLOR.gray}>{`${indent}  → ${detour.result}`}</Text>)
+    const arts = artifactRow(detour.id, detour.artifacts, `${indent}  `)
+    if (arts) out.push(arts)
+    return out
   }
 
-  const detourLines = (rail: RenderElement | null, row: Item, indent: string) =>
-    row.detours.map(detour => {
-      const isOpen = detour.status === 'open'
-      const meta = [KIND_LABEL[detour.kind], isOpen ? startedBy(detour) : ''].filter(Boolean).join('・')
-      return (
-        <Box flexDirection="row">
-          {rail}
-          {fix(<Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}╰─↳ `}</Text>)}
-          {title(detour.id, detour.title, isOpen ? COLOR.amber : COLOR.gray, false, true)}
-          {fit(
-            <Text color={isOpen ? COLOR.amber : COLOR.gray} wrap="truncate-end">
-              {isOpen ? `(${meta})` : detour.result ? ` → ${detour.result}` : ''}
-            </Text>,
-            // 題より結果を先に縮める
-            8,
-          )}
-          {artifacts(detour.id, detour.artifacts)}
-        </Box>
-      )
-    })
-
-  const noteLine = (rail: RenderElement | null, row: Item, indent: string) => {
-    if (row.status === 'doing' && row.done_when) {
-      return (
-        <Box flexDirection="row">
-          {rail}
-          <Text color={COLOR.gray} wrap="truncate-end">{`${indent}完了条件: ${row.done_when}`}</Text>
-        </Box>
-      )
-    }
-    if ((row.status === 'done' || row.status === 'skipped') && row.done_note) {
-      return (
-        <Box flexDirection="row">
-          {rail}
-          <Text color={COLOR.gray} wrap="truncate-end">{`${indent}${row.done_note}`}</Text>
-        </Box>
-      )
-    }
+  const rowNote = (row: Item, indent: string): RenderElement | null => {
+    if ((row.status === 'doing' || row.status === 'todo') && row.done_when) return gray(`${indent}完了条件: ${row.done_when}`)
+    if ((row.status === 'done' || row.status === 'skipped') && row.done_note) return gray(`${indent}${row.done_note}`)
     return null
   }
 
-  for (const step of flow.steps) {
-    const color = STATUS_COLOR[step.status]
-    const count = step.items.length > 0 && step.status === 'doing' ? itemCount(step) : undefined
-    lines.push(
-      <Box flexDirection="row">
-        {fix(<Text color={color}>{`${MARK[step.status]} `}</Text>)}
-        {title(step.id, step.title, color, step.status === 'doing', false)}
-        {count ? fix(<Text color={COLOR.gray}>{`  ${count.done}/${count.total}`}</Text>) : null}
-        {artifacts(step.id, step.artifacts)}
-      </Box>,
-    )
-    const stepNote = step.items.length === 0 ? noteLine(null, step, '    ') : null
-    if (stepNote) lines.push(stepNote)
-    lines.push(...detourLines(null, step, '  '))
-
-    for (const item of step.items) {
-      const solid = item.status === 'done' || item.status === 'doing'
-      const rail = fix(<Text color={solid ? STATUS_COLOR[item.status] : COLOR.gray}>{solid ? ' ┃ ' : ' ╎ '}</Text>)
-      const itemColor = STATUS_COLOR[item.status]
-      lines.push(
-        <Box flexDirection="row">
-          {rail}
-          {fix(<Text color={itemColor}>{`${MARK[item.status]} `}</Text>)}
-          {title(item.id, item.title, itemColor, item.id === flow.current, false)}
-          {artifacts(item.id, item.artifacts)}
-        </Box>,
-      )
-      const note = noteLine(rail, item, '    ')
-      if (note) lines.push(note)
-      lines.push(...detourLines(rail, item, '  '))
-    }
+  const logFor = (targets: Set<string>): RenderElement[] => {
+    const lines = [...flow.log].reverse().filter(entry => targets.has(entry.target))
+    if (lines.length === 0) return []
+    return [<Text bold>経路</Text>, ...lines.map(entry => gray(logLine(flow, entry)))]
   }
 
-  const room = Math.max(0, args.rows - lines.length - 3)
-  const log = [...flow.log].reverse().slice(0, room)
+  const stepDetail = (step: Step): RenderElement[] => {
+    const out: RenderElement[] = []
+    const count = step.items.length > 0 ? itemCount(step) : undefined
+    out.push(
+      <Text color={STATUS_COLOR[step.status]} bold>
+        {`${MARK[step.status]} ${step.title}${count && count.total > 0 ? `  ${count.done}/${count.total}` : ''}`}
+      </Text>,
+    )
+    const note = rowNote(step, '  ')
+    if (note) out.push(note)
+    const arts = artifactRow(step.id, step.artifacts, '  ')
+    if (arts) out.push(arts)
+    for (const detour of step.detours) out.push(...detourLines(detour, '  '))
+    const targets = new Set<string>([step.id, ...step.detours.map(d => d.id)])
+    for (const item of step.items) {
+      targets.add(item.id)
+      for (const d of item.detours) targets.add(d.id)
+      out.push(<Text color={STATUS_COLOR[item.status]} bold={item.id === flow.current}>{`  ${MARK[item.status]} ${item.title}`}</Text>)
+      const itemNote = rowNote(item, '      ')
+      if (itemNote) out.push(itemNote)
+      const itemArts = artifactRow(item.id, item.artifacts, '      ')
+      if (itemArts) out.push(itemArts)
+      for (const detour of item.detours) out.push(...detourLines(detour, '    '))
+    }
+    return [...out, ...logFor(targets)]
+  }
+
+  const detourDetail = (detour: Detour, from: string): RenderElement[] => {
+    const isOpen = detour.status === 'open'
+    const meta = [`種類: ${KIND_LABEL[detour.kind]}`, `状態: ${isOpen ? '開いている' : '閉じた'}`, `外れた行: ${from}`, startedBy(flow, detour)].filter(Boolean).join(' · ')
+    const out: RenderElement[] = [
+      <Text color={isOpen ? COLOR.amber : COLOR.gray} bold>
+        {`↳ ${detour.title}`}
+      </Text>,
+      gray(`  ${meta}`),
+    ]
+    if (detour.result) out.push(gray(`  結果: ${detour.result}`))
+    const arts = artifactRow(detour.id, detour.artifacts, '  ')
+    if (arts) out.push(arts)
+    return [...out, ...logFor(new Set([detour.id]))]
+  }
+
+  const sessionDetail = (id: string): RenderElement[] => {
+    const index = flow.sessions.findIndex(s => s.id === id)
+    const session = flow.sessions[index]
+    if (!session) return [gray('セッションが見つかりません')]
+    const full = session.full ?? session.id
+    return [
+      <Box flexDirection="row">
+        {fix(<Text bold>{`S${index + 1}  `}</Text>)}
+        <Text wrap="truncate-end">{full}</Text>
+      </Box>,
+      gray(`  最初の更新 ${shortTime(session.started)}${session.full ? '' : '(完全な ID は記録されていません)'}`),
+      <Box>
+        <Button key="copy-session" plain hotkey="y" label="[コピー]" onPress={() => args.onCopy(full)} />
+      </Box>,
+    ]
+  }
+
+  const sessionList = (): RenderElement[] =>
+    flow.sessions.map((session, index) => (
+      <Box flexDirection="row">
+        {fix(<Button key={`session-row:${session.id}`} plain label={`S${index + 1}`} onPress={() => args.onSelect({ kind: 'session', id: session.id })} />)}
+        {gray(`  ${session.full ?? session.id}  ${shortTime(session.started)}`)}
+      </Box>
+    ))
+
+  let body: RenderElement[]
+  const selected = args.selected
+  if (selected.kind === 'box') {
+    const row = findRow(flow, selected.id)
+    const detour = findDetour(flow, selected.id)
+    if (row && !row.item) body = stepDetail(row.step)
+    else if (detour) body = detourDetail(detour.detour, detour.row.title)
+    else body = [gray('選んだ箱が見つかりません')]
+  } else if (selected.kind === 'session') body = sessionDetail(selected.id)
+  else if (selected.kind === 'sessions') body = sessionList()
+  else body = [...flow.log].reverse().map(entry => gray(logLine(flow, entry)))
+  if (body.length === 0) body = [gray('経路はまだありません')]
+
+  // 見出し 1 行目:題、セッションの印、最後の更新
+  const marks = sessionMarks(flow)
+  const header = (
+    <Box flexDirection="row" justifyContent="space-between">
+      <Box flexShrink={1}>
+        <Text bold wrap="truncate-end">
+          {flow.title}
+        </Text>
+      </Box>
+      <Box flexDirection="row" flexShrink={0}>
+        {marks.shown.map(mark => (
+          <Box marginLeft={1}>
+            <Button
+              key={`session:${mark.id}`}
+              plain
+              {...(mark.index < 9 ? { hotkey: String(mark.index + 1) } : {})}
+              label={mark.label}
+              onPress={() => args.onSelect({ kind: 'session', id: mark.id })}
+            />
+          </Box>
+        ))}
+        {marks.rest > 0 ? (
+          <Box marginLeft={1}>
+            <Button key="sessions" plain hotkey="s" label={`+${marks.rest}`} onPress={() => args.onSelect({ kind: 'sessions' })} />
+          </Box>
+        ) : null}
+        <Text color={COLOR.gray}>{`  最後の更新 ${shortTime(flow.updated)}`}</Text>
+      </Box>
+    </Box>
+  )
+
+  // 見出し 2 行目:図を動かすボタン
+  const buttons = (
+    <Box flexDirection="row">
+      {MOVE_BUTTONS.map((b, index) => (
+        <Box marginLeft={index === 0 ? 0 : 1} flexShrink={0}>
+          <Button key={`move:${b.key}`} plain hotkey={b.hotkey} label={b.label} onPress={() => args.onMove(b.key)} />
+        </Box>
+      ))}
+    </Box>
+  )
+
+  const model = graphModel(flow)
+  const g = graphHeight(model, args.width, args.rows)
+  const graph =
+    args.fault !== undefined ? (
+      <Box height={g}>
+        <Text color={COLOR.amber} wrap="truncate-end">{`図を描けません: ${args.fault}`}</Text>
+      </Box>
+    ) : (
+      <Client
+        key="graph"
+        module="./graph.tsx"
+        width={args.width}
+        height={g}
+        props={{ model, columns: args.width, rows: g, working: args.working, selected: selected.kind === 'box' ? selected.id : null, move: args.move }}
+      />
+    )
+
+  const title = selectionTitle(flow, selected)
+  const rule = (
+    <Box flexDirection="row" justifyContent="space-between">
+      <Box flexShrink={1}>
+        <Text color={COLOR.gray} wrap="truncate-end">
+          {`── ${title ? `詳細: ${title}` : '経路'} ${'─'.repeat(Math.max(0, args.width))}`}
+        </Text>
+      </Box>
+      {selected.kind !== 'none' ? (
+        <Box flexShrink={0} marginLeft={1}>
+          <Button key="back" plain hotkey="b" label="[経路へ]" onPress={() => args.onSelect({ kind: 'none' })} />
+        </Box>
+      ) : null}
+    </Box>
+  )
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" justifyContent="space-between">
-        {fit(
-          <Text bold wrap="truncate-end">
-            {flow.title}
-          </Text>,
-        )}
-        {fix(<Text color={COLOR.gray}>{` 最後の更新 ${shortTime(flow.updated)}`}</Text>)}
+      {header}
+      {buttons}
+      {graph}
+      {rule}
+      <Box overflowY="scroll" flexDirection="column">
+        {body}
       </Box>
-      {lines}
-      {log.length > 0 ? <Text> </Text> : null}
-      {log.length > 0 ? <Text bold>経路</Text> : null}
-      {log.map(entry => (
-        <Text color={COLOR.gray} wrap="truncate-end">
-          {`${shortTime(entry.at)} ${sessionLabel(flow, entry.session)} ${EVENT_LABEL[entry.event]}  ${entry.title}${entry.note ? `(${entry.note})` : ''}`}
-        </Text>
-      ))}
     </Box>
   )
 }

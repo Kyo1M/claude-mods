@@ -28,7 +28,8 @@ export type FlowMapItem = {
 
 export type FlowMapStep = FlowMapItem & { items: FlowMapItem[] }
 
-export type FlowMapSessionEntry = { id: string; started: string }
+/** id は先頭 8 桁。full は完全な ID(full を持たない版で作ったファイルには無い) */
+export type FlowMapSessionEntry = { id: string; full?: string; started: string }
 
 export type FlowMapLogEntry = {
   at: string
@@ -62,6 +63,14 @@ export type FlowMapView =
   | { kind: 'error'; message: string }
   | { kind: 'init' }
 
+/** ペインで選んでいるもの。box は工程か横道の id、session はセッションの id(先頭 8 桁)、sessions はセッションの一覧 */
+export type FlowMapSelection = { kind: 'none' } | { kind: 'box'; id: string } | { kind: 'session'; id: string } | { kind: 'sessions' }
+
+/** ペインの図を動かす指示。図の部品は seq が変わったときだけ動かす */
+export type FlowMapMove = { seq: number; kind: 'current' } | { seq: number; kind: 'step'; step: string } | { seq: number; kind: 'scroll'; rows: number }
+
+export type FlowMapFault = { reason: string; updated: string }
+
 declare module 'claude-code' {
   interface PluginState {
     'flow-map': {
@@ -90,6 +99,14 @@ declare module 'claude-code' {
       working: boolean
       /** 作業ツリーの基準を取れたか */
       baselineReady: boolean
+      /** ペインで選んでいる箱かセッションの印 */
+      selected: Shaped<FlowMapSelection>
+      /** ペインの図の注目の工程 */
+      focus: string
+      /** ペインの図を動かす指示 */
+      move: Shaped<FlowMapMove>
+      /** 図の部品が外された理由と、そのときのフローの更新日時 */
+      fault: Shaped<FlowMapFault | null>
     }
   }
 }
