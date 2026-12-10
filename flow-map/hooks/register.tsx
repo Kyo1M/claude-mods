@@ -238,7 +238,7 @@ async function resetPane($: EngineInterface): Promise<void> {
   await update($, stFocus, () => '')
   await update($, stFault, () => null)
   // 図の部品が前のフローでの位置を引き継がないよう、現在地に寄せる指示を出す
-  await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, kind: 'current' }))
+  await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, panned: prev.panned ?? 0, kind: 'current' }))
 }
 
 /**
@@ -582,7 +582,7 @@ async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, gra
     const half = Math.max(1, Math.floor((graphHeight - 1) / 2))
     move = { kind: 'scroll', rows: button === 'up' ? -half : half }
   }
-  await update($, stMove, (prev): FlowMapMove => ({ ...move, seq: prev.seq + 1 }))
+  await update($, stMove, (prev): FlowMapMove => ({ ...move, seq: prev.seq + 1, panned: prev.panned ?? 0 }))
   if (selects && select) await update($, stSelected, () => select)
 }
 
@@ -911,7 +911,8 @@ export const register: Register = (on, options) => {
     const row = e.pointer?.row
     if (e.origin.kind !== 'person' || row === undefined || at === undefined || row < at.top || row >= at.top + at.rows) return next(e)
     if ((await read($, stView)).kind !== 'connected') return next(e)
-    await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, kind: 'pan', columns: e.by * WHEEL_COLUMNS }))
+    const columns = e.by * WHEEL_COLUMNS
+    await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, panned: (prev.panned ?? 0) + columns, kind: 'pan', columns }))
     return {}
   })
 

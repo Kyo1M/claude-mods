@@ -28,6 +28,8 @@ type Drag = { x: number; y: number; pan: Pan; moved: boolean }
 type GraphState = {
   pan: Pan
   seq: number
+  /** 最後に動かしたときのホイールの累計(FlowMapMove の panned) */
+  panned: number
   currentKey: string
   frame: number
   drag?: Drag
@@ -52,12 +54,13 @@ function layoutOf(props: GraphProps): Layout {
 }
 
 /** 指示を当てた位置 */
-function applyMove(props: GraphProps, layout: Layout, pan: Pan): Pan {
+function applyMove(props: GraphProps, layout: Layout, pan: Pan, panned: number): Pan {
   const { columns, rows } = view(props)
   const move = props.move
   if (move.kind === 'current') return panToCurrent(props.model, layout, columns, rows)
   if (move.kind === 'step') return panToStep(props.model, layout, move.step, columns, rows)
-  if (move.kind === 'pan') return clampPan(layout, { x: pan.x + move.columns, y: pan.y }, columns, rows)
+  // 前に描いたときからの累計の差だけ動かす(間の目盛りを取りこぼさない)
+  if (move.kind === 'pan') return clampPan(layout, { x: pan.x + (move.panned !== undefined ? move.panned - panned : move.columns), y: pan.y }, columns, rows)
   return clampPan(layout, { x: pan.x, y: pan.y + move.rows }, columns, rows)
 }
 
@@ -72,7 +75,7 @@ const Graph: ClientModule<GraphProps, GraphState> = (props, surface) => {
     // ペインを開いたとき:現在地に寄せる。タイマーとポインタは 1 回だけ登録する
     const live = { props }
     const pan = panToCurrent(props.model, layout, columns, rows)
-    state = { pan, seq: props.move.seq, currentKey: key, frame: 0, live }
+    state = { pan, seq: props.move.seq, panned: props.move.panned ?? 0, currentKey: key, frame: 0, live }
     surface.every(FRAME_MS, () => {
       const now = surface.state
       if (!now) return
@@ -120,7 +123,7 @@ const Graph: ClientModule<GraphProps, GraphState> = (props, surface) => {
     state.live.props = props
     let next = state
     if (props.move.seq !== state.seq) {
-      next = { ...next, pan: applyMove(props, layout, state.pan), seq: props.move.seq, currentKey: key }
+      next = { ...next, pan: applyMove(props, layout, state.pan, state.panned), seq: props.move.seq, panned: props.move.panned ?? state.panned, currentKey: key }
     } else if (key !== state.currentKey) {
       next = { ...next, pan: panToCurrent(props.model, layout, columns, rows), currentKey: key }
       const focus = currentTarget(props.model)
