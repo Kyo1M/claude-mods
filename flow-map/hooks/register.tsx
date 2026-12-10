@@ -10,7 +10,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { FlowMapLink, FlowMapView } from '../types'
 import { addedPaths, fromWrite, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
 import type { DetectOptions } from './detect'
-import { addAutoArtifacts, applyMark, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
+import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
 import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
 import { artifactAskText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
@@ -443,6 +443,8 @@ async function connectTo($: EngineInterface, root: string, file: string) {
 
 async function openArtifact($: EngineInterface, artifact: Artifact): Promise<void> {
   const root = await read($, stRoot)
+  const checked = checkArtifacts([{ path: artifact.path, url: artifact.url }])
+  if (!checked.ok) return
   const target = artifact.path !== undefined ? abs(root, artifact.path) : artifact.url
   if (!target) return
   const machine = await $.session.machine().catch(() => undefined)
@@ -451,6 +453,55 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
   if (!ran || ran.exitCode !== 0) $.ui.toast(`開けませんでした: ${target}`)
 }
 
+
+/** 主の会話のターンの終わり:光を止め、申告からのターン数を数え、作業ツリーの新しいファイルを拾う */
+async function afterTurn($: EngineInterface): Promise<void> {
+  await update($, stWorking, () => false)
+  const view = await read($, stView)
+  if (view.kind === 'init') {
+    // Claude がフローを作らずにターンを終えたら、作成中の表示を戻す
+    await connect($)
+    return
+  }
+  if (view.kind !== 'connected') return
+  const marked = await read($, stMarkedTurn)
+  await update($, stMarkedTurn, () => false)
+  await update($, stTurns, n => (marked ? 0 : n + 1))
+  await reload($)
+  if (!(await isDetecting($))) return
+  const files = await snapshot($)
+  if (!files) return
+  const baseline = await read($, stBaseline)
+  const picked = new Set(await read($, stPicked))
+  const found = newArtifacts(baseline, files, await detectOptions($), picked)
+  await update($, stBaseline, () => files)
+  await update($, stPicked, () => [])
+  await attachFound(
+    $,
+    found.map(path => ({ path })),
+  )
+}
+
+/** Write が新しく作ったファイルを、成果物として付ける */
+async function afterWrite($: EngineInterface, written: unknown): Promise<void> {
+  if (!(await isDetecting($))) return
+  const opts = await detectOptions($)
+  const filePath = (written as { filePath?: unknown } | undefined)?.filePath
+  const real = typeof filePath === 'string' ? (await $.fs.stat(filePath, { resolve: true }).catch(() => undefined))?.realPath : undefined
+  const rel = fromWrite((written ?? {}) as { type?: unknown }, real, opts)
+  if (rel === undefined) return
+  await update($, stPicked, list => [...list, rel])
+  await attachFound($, [{ path: rel }])
+}
+
+/** gh pr create の出力の PR の URL を、成果物として付ける */
+async function afterBash($: EngineInterface, command: string, output: string): Promise<void> {
+  if (!(await isDetecting($))) return
+  await attachFound(
+    $,
+    prUrls(command, output).map(url => ({ url })),
+  )
+}
 
 /** 次のプロンプトに添える文:外での変更、5 ターンの促し、接続や成果物の依頼 */
 async function promptExtras($: EngineInterface): Promise<string[]> {
@@ -532,30 +583,11 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // ------------------------------------------------------------ ツール
+
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId !== undefined) return result
-    await update($, stWorking, () => false)
-    const view = await read($, stView)
-    if (view.kind !== 'connected') return result
-    const marked = await read($, stMarkedTurn)
-    await update($, stMarkedTurn, () => false)
-    await update($, stTurns, n => (marked ? 0 : n + 1))
-    await reload($)
-    if (await isDetecting($)) {
-      const files = await snapshot($)
-      if (files) {
-        const baseline = await read($, stBaseline)
-        const picked = new Set(await read($, stPicked))
-        const found = newArtifacts(baseline, files, await detectOptions($), picked)
-        await update($, stBaseline, () => files)
-        await update($, stPicked, () => [])
-        await attachFound(
-          $,
-          found.map(path => ({ path })),
-        )
-      }
-    }
+    if (e.agentId === undefined) await afterTurn($).catch(() => undefined)
     return result
   })
 
@@ -570,34 +602,24 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
     const result = await next(e)
-    if (result.deny !== undefined || result.isError || !(await isDetecting($))) return result
-    const opts = await detectOptions($)
-    const written = result.result as { filePath?: unknown }
-    const real = typeof written.filePath === 'string' ? (await $.fs.stat(written.filePath, { resolve: true }).catch(() => undefined))?.realPath : undefined
-    const rel = fromWrite(result.result as { type?: unknown }, real, opts)
-    if (rel !== undefined) {
-      await update($, stPicked, list => [...list, rel])
-      await attachFound($, [{ path: rel }])
-    }
+    if (result.deny === undefined && !result.isError) await afterWrite($, result.result).catch(() => undefined)
     return result
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const result = await next(e)
-    if (result.deny !== undefined || !/\bgh\s+pr\s+create\b/.test(e.command) || !(await isDetecting($))) return result
-    const output = typeof result.text === 'string' ? result.text : ''
+    if (result.deny !== undefined || !/\bgh\s+pr\s+create\b/.test(e.command)) return result
     const stdout = !result.isError && result.result && typeof (result.result as { stdout?: unknown }).stdout === 'string' ? (result.result as { stdout: string }).stdout : ''
-    const urls = prUrls(e.command, `${stdout}\n${output}`)
-    await attachFound(
-      $,
-      urls.map(url => ({ url })),
-    )
+    const text = typeof result.text === 'string' ? result.text : ''
+    await afterBash($, e.command, `${stdout}\n${text}`).catch(() => undefined)
     return result
   })
 
   on('skill.prompt', async ($, e, next) => {
     const result = await next(e)
-    if (next.origin?.agentId === undefined && (await isDetecting($))) await commit($, (flow, ctx) => logSkill(flow, e.skill, ctx))
+    if (next.origin?.agentId === undefined && (await isDetecting($).catch(() => false))) {
+      await commit($, (flow, ctx) => logSkill(flow, e.skill, ctx)).catch(() => undefined)
+    }
     return result
   })
 
@@ -619,7 +641,8 @@ export const register: Register = (on, options) => {
       await update($, stView, (): FlowMapView => ({ kind: 'init' }))
       await update($, stDetecting, () => false)
       await registerTools($)
-      await $.prompt.submit({ text: initPromptText(doc, cfg.flowDirs[0] ?? 'docs/flows'), consent: `Typed /flow init${doc ? ` ${doc}` : ''}` })
+      // 待つと、このコマンドが握っているターンを待つことになるので、送るだけにする(返す前に送るのは同意の条件)
+      void $.prompt.submit({ text: initPromptText(doc, cfg.flowDirs[0] ?? 'docs/flows'), consent: `Typed /flow init${doc ? ` ${doc}` : ''}` }).catch((error: unknown) => $.ui.toast(`flow init: ${String(error)}`))
       return { text: 'フローを作る依頼を Claude に送りました。' }
     }
     if (args === '') {

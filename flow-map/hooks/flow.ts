@@ -190,6 +190,9 @@ function readArtifacts(raw: YamlValue | undefined): { ok: true; list: Artifact[]
     const path = typeof entry.path === 'string' ? entry.path : undefined
     const url = typeof entry.url === 'string' ? entry.url : undefined
     if ((path === undefined) === (url === undefined)) return { ok: false, reason: 'artifacts の行に path か url のどちらか 1 つがありません' }
+    // 手で直したファイルでも、申告と同じ検査をかける(開くときに外のパスや URL を渡さない)
+    const checked = checkArtifacts([{ path, url }])
+    if (!checked.ok) return { ok: false, reason: checked.reason }
     const artifact: Artifact = path !== undefined ? { path } : { url }
     if (typeof entry.label === 'string' && entry.label !== '') artifact.label = entry.label
     if (entry.auto === true) artifact.auto = true

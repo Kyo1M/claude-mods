@@ -40,6 +40,10 @@ function world(on: On) {
     opened: [] as string[],
     ran: [] as string[][],
     submitted: [] as { text: string; context?: readonly string[] }[],
+    /** 読んだ直後に、ほかのセッションの書き込みを差し込む */
+    afterRead: undefined as ((path: string) => void) | undefined,
+    /** ifVersion 付きの書き込みの回数(外れた回を含む) */
+    writes: 0,
   }
   const put = (path: string, text: string) => files.set(path, { text, version: version++ })
   const clock = mock.clock(on, { now: NOW })
@@ -62,6 +66,9 @@ function world(on: On) {
   on('fs.read', (_, e) => {
     const file = files.get(e.path)
     if (!file) throw new Error(`ENOENT ${e.path}`)
+    const hook = state.afterRead
+    state.afterRead = undefined
+    hook?.(e.path)
     return { value: file.text }
   })
   on('fs.list', (_, e) => {
@@ -77,6 +84,7 @@ function world(on: On) {
   on('fs.write', (_, e) => {
     const file = files.get(e.path)
     if (e.ifVersion !== undefined) {
+      state.writes += 1
       const current = file?.version ?? 0
       if (current !== e.ifVersion) return { value: { isSet: false, version: current } }
       put(e.path, e.text)
@@ -266,15 +274,17 @@ describe('申告', () => {
     const path = `${DIR}/attrition.flow.yaml`
     w.put(path, writeFlow(sample()))
     await start($, w)
-    // 接続の後に、ほかのセッションが q2 を始めた
-    const other = readFlow(w.files.get(path)?.text ?? '')
-    if (!other.ok) throw new Error('read')
-    const changed = { ...other.flow, title: '離職率の分析(改)' }
-    w.put(path, writeFlow(changed))
+    // 申告で読んだ直後に、ほかのセッションが題を直して書いた(版が進む)
+    w.state.afterRead = () => {
+      const other = readFlow(w.files.get(path)?.text ?? '')
+      if (!other.ok) throw new Error('read')
+      w.put(path, writeFlow({ ...other.flow, title: '離職率の分析(改)' }))
+    }
     expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('受け付けました')
     const flow = w.flowAt('attrition')
     expect(flow.title).toBe('離職率の分析(改)')
     expect(flow.current).toBe('q1')
+    expect(w.state.writes).toBe(2)
   })
 
   test('flow_set でフローを作ると、ファイルを作って接続する', async ($, on) => {
@@ -285,6 +295,20 @@ describe('申告', () => {
     expect(w.flowAt('churn').title).toBe('解約の分析')
     expect(resultText(await set($, { name: 'churn', title: 'x', steps: [{ id: 'a', title: 'x' }] }))).toContain('受け付けました')
   })
+})
+
+test('/flow init の後、Claude がフローを作らずにターンを終えたら、作成中の表示を戻す', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  await $.command.run({ command: 'flow', args: 'init docs/plan.md' } as never)
+  // Claude への依頼の送信はターンの空きを待つので、ここでは表示だけを見る(送信は実機で確認する)
+  const busy = await $.ui.mount(band())
+  expect((await busy.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
+  await busy.unmount()
+  await endTurn($, w)
+  const ui = await $.ui.mount(band())
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toBe('engine')
+  await ui.unmount()
 })
 
 describe('自動検出', () => {
