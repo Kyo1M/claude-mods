@@ -283,7 +283,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
         ))}
         {marks.rest > 0 ? (
           <Box marginLeft={1}>
-            <Button key="sessions" plain label={`+${marks.rest}`} onPress={() => args.onSelect({ kind: 'sessions' })} />
+            <Button key="sessions" plain hotkey="s" label={`+${marks.rest}`} onPress={() => args.onSelect({ kind: 'sessions' })} />
           </Box>
         ) : null}
         <Text color={COLOR.gray}>{`  最後の更新 ${shortTime(flow.updated)}`}</Text>
@@ -327,7 +327,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
           {`── ${title ? `詳細: ${title}` : '経路'} ${'─'.repeat(Math.max(0, args.width))}`}
         </Text>
       </Box>
-      {title ? (
+      {selected.kind !== 'none' ? (
         <Box flexShrink={0} marginLeft={1}>
           <Button key="back" plain hotkey="b" label="[経路へ]" onPress={() => args.onSelect({ kind: 'none' })} />
         </Box>

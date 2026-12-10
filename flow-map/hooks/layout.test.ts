@@ -146,10 +146,11 @@ describe('配置', () => {
   })
 
   test('結合する文字と絵文字を含む題でも、右の線の位置がそろう', () => {
-    const made = createFlow({ title: 't', steps: [{ id: 'a', title: 'ガラス🚀の確認' }, { id: 'b', title: 'b' }] }, ctx)
+    const made = createFlow({ title: 't', steps: [{ id: 'a', title: 'ガラス🚀の確認' }, { id: 'b', title: '✅ 確認 🟢 ⭐' }] }, ctx)
     if (!made.ok) throw new Error(made.reason)
     const layout = layoutGraph(graphModel(made.flow), 60)
     expect(layout.rows.get(1)?.get(19)?.ch).toBe('│')
+    expect(layout.rows.get(1)?.get((layout.stepX[1] ?? 0) + 19)?.ch).toBe('│')
     expect(displayWidth('ガ🚀')).toBe(4)
   })
 
@@ -170,6 +171,14 @@ describe('配置', () => {
     expect(rowText(layout, first.y - 1).slice(x, x + 3)).toBe('  ╎')
     expect(rowText(layout, second.y - 1).slice(x, x + 3)).toBe('  │')
     for (const h of detours) expect(h.x + h.w).toBeLessThanOrEqual(layout.stepX[3] ?? 0)
+  })
+
+  test('現在の行は、横道を開いている間も太字になる', () => {
+    const layout = layoutGraph(graphModel(flowWith(DOING)), 60)
+    const x = layout.stepX[2] ?? 0
+    expect(rowText(layout, 4).slice(x)).toContain('◐ 問い2')
+    expect(layout.rows.get(4)?.get(x + 2)?.bold).toBe(true)
+    expect(layout.rows.get(3)?.get(x + 2)?.bold).toBe(false)
   })
 
   test('選んでいる箱の枠は太字になる', () => {

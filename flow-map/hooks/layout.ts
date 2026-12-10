@@ -24,6 +24,8 @@ export type GraphModel = {
   steps: GraphStep[]
   /** 現在地。step は現在の行がある工程、box は箱(開いている横道があればその横道、無ければ工程) */
   current: { step: string; box: string } | null
+  /** 現在の行(項目)の id。太字にする。横道が開いていても変わらない */
+  row?: string
   /** 光の対象(工程の題、項目の行、横道の題の id) */
   glow: string[]
 }
@@ -104,7 +106,8 @@ export function graphModel(flow: Flow): GraphModel {
       if (here.row && here.row.id !== here.step.id) glow.push(here.row.id)
     }
   }
-  return { steps, current, glow }
+  const row = here.row && here.step && here.row.id !== here.step.id ? here.row.id : undefined
+  return { steps, current, glow, ...(row ? { row } : {}) }
 }
 
 // ---------------------------------------------------------------- 配置
@@ -215,7 +218,7 @@ export function layoutGraph(model: GraphModel, columns: number, selected: string
         const text = line.arrow ? `${fitTo(line.text, inner - 2)} ↳` : fitTo(line.text, inner)
         const fg = lineColor(line)
         boxRow(layout, x, y, w, border, () => {
-          put(layout, x + 2, y, line.arrow ? text.slice(0, -1) : text, fg, line.id !== undefined && glow.has(line.id))
+          put(layout, x + 2, y, line.arrow ? text.slice(0, -1) : text, fg, line.id !== undefined && (glow.has(line.id) || line.id === model.row))
           if (line.arrow) put(layout, x + 2 + inner - 1, y, '↳', COLOR.amber)
         })
         if (line.id !== undefined && glow.has(line.id)) layout.texts.push({ id: line.id, x: x + 2, y, text: fitTo(line.text, line.arrow ? inner - 2 : inner).trimEnd(), color: fg, highlight: COLOR.glow })

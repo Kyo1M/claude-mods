@@ -42,6 +42,10 @@ function world(on: On) {
     copies: [] as string[],
     /** fs.stat の回数と、版を返さないか */
     stats: 0,
+    /** fs.list の回数(接続の処理で置き場を読み直した回数) */
+    listed: 0,
+    /** 会話を読んだ回数(接続の処理のたびに読む) */
+    messageReads: 0,
     noVersion: false,
     ran: [] as string[][],
     submitted: [] as { text: string; context?: readonly string[] }[],
@@ -61,7 +65,10 @@ function world(on: On) {
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.cwd', () => ({ value: ROOT }))
   on('session.id', () => ({ value: state.sessionId }))
-  on('session.messages', () => ({ value: state.messages as never }))
+  on('session.messages', () => {
+    state.messageReads += 1
+    return { value: state.messages as never }
+  })
   on('session.machine', () => ({ value: { sysname: 'Darwin' } as never }))
   on('vcs.detect', () => ({ vcs: 'git', root: ROOT, mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null }))
   on('vcs.status', () => ({ changes: state.changes, unpublished: 0 }))
@@ -83,6 +90,7 @@ function world(on: On) {
     return { value: file.text }
   })
   on('fs.list', (_, e) => {
+    state.listed += 1
     const names = new Map<string, 'file' | 'dir'>()
     for (const p of files.keys()) {
       if (!p.startsWith(`${e.path}/`)) continue
@@ -720,6 +728,49 @@ describe('ペインの図', () => {
     const lines = (await graphLines(ui)).join('\n')
     expect(lines).toContain('↳ 3月の欠損の調')
     expect(lines).toContain('データの異常・S2')
+    expect(lines).toMatch(/╰─+╯\s*$/)
+    // 横道を閉じたときも現在地(工程の箱)に寄せる
+    await drag(ui, [30, 3], [6, 3])
+    await mark($, { event: 'detour_close', target: 'd1', result: '除外' })
+    expect((await graphLines(ui))[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
+    await ui.unmount()
+  })
+
+  test('[◀ 前]・[▲] も図を動かす指示を出し、続けて押すと通し番号がその回数だけ進む', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    const seq = (await graphProps(ui))?.props.move.seq ?? 0
+    await ui.press({ key: 'move:prev' })
+    expect((await graphProps(ui))?.props.move).toMatchObject({ seq: seq + 1, kind: 'step', step: 'design' })
+    await ui.press({ key: 'move:up' })
+    await ui.press({ key: 'move:up' })
+    expect((await graphProps(ui))?.props.move).toMatchObject({ seq: seq + 3, kind: 'scroll' })
+    await ui.unmount()
+  })
+
+  test('選んでいた箱が無くなっても [経路へ] で戻れる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await ui.post({ type: 'select', id: 'no-such-box' }, { in: 'graph' })
+    await ui.press({ key: 'back' })
+    expect(await paneText(ui)).toContain('── 経路')
+    await ui.unmount()
+  })
+
+  test('一時的に無かったファイルが戻ったときは、選んでいる箱を保つ', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    const path = `${DIR}/attrition.flow.yaml`
+    const text = w.files.get(path)?.text ?? ''
+    w.files.delete(path)
+    await w.clock.advance(3000)
+    w.put(path, text)
+    await w.clock.advance(3000)
+    expect(await paneText(ui)).toContain('詳細: notebook')
     await ui.unmount()
   })
 
@@ -842,6 +893,7 @@ describe('セッションの印', () => {
     const ui = await $.ui.mount(pane(80, 20))
     const labels = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label)).filter(l => /^S\d|^\+\d/.test(l))
     expect(labels).toEqual(['S3', 'S4', 'S5', 'S6', '+2'])
+    expect((await ui.find({ key: 'sessions' }))?.props.hotkey).toBe('s')
     await ui.press({ key: 'sessions' })
     expect(await paneText(ui)).toContain('s0000000')
     await ui.unmount()
@@ -943,4 +995,14 @@ describe('ほかのセッションの更新(続き)', () => {
     expect((await back.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
     await back.unmount()
   })
+})
+
+test('読めない状態の間は、接続先のファイルが変わったときだけ接続の処理をやり直す', async ($, on) => {
+  const w = world(on)
+  await started($, w)
+  w.put(`${DIR}/attrition.flow.yaml`, 'version: 1\ntitle: [broken\n')
+  await w.clock.advance(6500)
+  const before = w.state.messageReads
+  await w.clock.advance(9000)
+  expect(w.state.messageReads).toBe(before)
 })

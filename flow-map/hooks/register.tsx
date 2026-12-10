@@ -109,6 +109,10 @@ const paneOpened = new Set<string>()
 /** ほかのセッションの更新を拾うタイマーと、最後に読んだファイルの版。再読み込みで止まり、空に戻る */
 let poll: Timer | undefined
 let seenVersion: number | undefined
+/** 接続していない・読めない間に、定期の確認で最後に見た接続先の版 */
+let polledVersion: number | undefined
+/** 最後に接続したフローのファイル。別のフローに接続し直したときだけペインの選択と図の位置を戻す */
+let paneFile: string | undefined
 
 /** 設定。register で options から決める */
 const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true }
@@ -201,9 +205,10 @@ async function addPending($: EngineInterface, text: string): Promise<void> {
 
 /** フローに接続する。表示・ツール・Claude 向けの文を整える */
 async function attach($: EngineInterface, file: string, flow: Flow, tell: 'context' | 'pending' | 'told'): Promise<void> {
-  const before = await read($, stView)
   // 別のフローに接続し直したときは、ペインで選んでいる箱と図の位置の基準を戻す
-  if (before.kind !== 'connected' || before.file !== file) await resetPane($)
+  // (読めない状態や一時的に無かった状態から同じフローに戻ったときは戻さない)
+  if (paneFile !== undefined && paneFile !== file) await resetPane($)
+  paneFile = file
   await update($, stView, (): FlowMapView => ({ kind: 'connected', file, flow }))
   syncPoll($)
   await registerTools($)
@@ -239,13 +244,13 @@ function syncPoll($: EngineInterface): void {
     const link = await read($, stLink)
     // 接続先のファイルが一時的に見つからない・読めない間も、戻ったら接続し直せるよう確認を続ける
     const wanted = view.kind === 'connected' || view.kind === 'error' || link?.mode === 'connected'
-    if (wanted && poll === undefined) {
+    // 接続の処理のたびに作り直す(止まったタイマーや、古い $ を持ったタイマーを残さない)
+    poll?.cancel()
+    poll = undefined
+    if (wanted) {
       poll = $.clock.every(POLL_MS, () => {
         void serial(() => pollOnce($)).catch(() => undefined)
       })
-    } else if (!wanted && poll !== undefined) {
-      poll.cancel()
-      poll = undefined
     }
   })().catch(() => undefined)
 }
@@ -257,15 +262,22 @@ async function pollOnce($: EngineInterface): Promise<void> {
     const root = await read($, stRoot)
     const stat = await $.fs.stat(abs(root, view.file)).catch(() => undefined)
     if (stat?.version !== undefined && stat.version === seenVersion) return
-  } else if (view.kind !== 'error') {
-    const link = await read($, stLink)
-    if (link?.mode !== 'connected' || !isFlowLink(link.file)) return
-    const root = await read($, stRoot)
-    const stat = await $.fs.stat(abs(root, link.file)).catch(() => undefined)
-    if (stat !== undefined) await connect($)
+    await reload($)
     return
   }
-  await reload($)
+  // 読めない間・接続先が見つからない間は、接続先のファイルが変わったときだけ接続し直す
+  // (毎回の接続の処理は、会話と置き場を読み直すので重い)
+  const link = await read($, stLink)
+  if (link?.mode !== 'connected' || !isFlowLink(link.file)) {
+    if (view.kind === 'error') await reload($)
+    return
+  }
+  const root = await read($, stRoot)
+  const stat = await $.fs.stat(abs(root, link.file)).catch(() => undefined)
+  if (stat === undefined) return
+  if (stat.version !== undefined && stat.version === polledVersion) return
+  polledVersion = stat.version
+  await connect($)
 }
 
 async function setLink($: EngineInterface, link: FlowMapLink | null): Promise<void> {
@@ -543,8 +555,8 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
 async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, graphHeight: number, selects: boolean): Promise<void> {
   const model = graphModel(flow)
   const target = currentTarget(model)
-  const seq = (await read($, stMove)).seq + 1
-  let move: FlowMapMove
+  // 通し番号は書く時点の値から進める(続けて押したときに 1 回分が消えないように)
+  let move: { kind: 'current' } | { kind: 'step'; step: string } | { kind: 'scroll'; rows: number }
   let select: FlowMapSelection | undefined
   if (button === 'prev' || button === 'next') {
     const focus = (await read($, stFocus)) || target?.step || ''
@@ -553,17 +565,17 @@ async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, gra
     const step = model.steps[index]?.id
     if (step === undefined) return
     await update($, stFocus, () => step)
-    move = { seq, kind: 'step', step }
+    move = { kind: 'step', step }
     select = { kind: 'box', id: step }
   } else if (button === 'current') {
     if (target) await update($, stFocus, () => target.step)
-    move = { seq, kind: 'current' }
+    move = { kind: 'current' }
     select = target ? { kind: 'box', id: target.box } : undefined
   } else {
     const half = Math.max(1, Math.floor((graphHeight - 1) / 2))
-    move = { seq, kind: 'scroll', rows: button === 'up' ? -half : half }
+    move = { kind: 'scroll', rows: button === 'up' ? -half : half }
   }
-  await update($, stMove, () => move)
+  await update($, stMove, (prev): FlowMapMove => ({ ...move, seq: prev.seq + 1 }))
   if (selects && select) await update($, stSelected, () => select)
 }
 
@@ -576,14 +588,14 @@ async function afterTurn($: EngineInterface): Promise<void> {
   if (view.kind === 'init') return
   if (view.kind === 'error') {
     // 直されたファイルに戻る
-    await reload($)
+    await serial(() => reload($))
     return
   }
   if (view.kind !== 'connected') return
   const marked = await read($, stMarkedTurn)
   await update($, stMarkedTurn, () => false)
   await update($, stTurns, n => (marked ? 0 : n + 1))
-  await reload($)
+  await serial(() => reload($))
   if (!(await isDetecting($))) return
   const files = await snapshot($)
   if (!files) return
@@ -629,7 +641,7 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
   const view = await read($, stView)
   const pendingFirst = await read($, stPending)
   if (view.kind !== 'connected' && view.kind !== 'error' && pendingFirst.length === 0) return []
-  const flow = await reload($)
+  const flow = await serial(() => reload($))
   const extra: string[] = []
   const now = await read($, stView)
   if (flow && now.kind === 'connected') {
@@ -776,7 +788,7 @@ export const register: Register = (on, options) => {
       await update($, stFault, () => null)
       if ((await read($, stView)).kind === 'error') await connect($)
       // ペインを開く前に、ほかのセッションやブランチの切り替えで変わったファイルを読み直す
-      await reload($)
+      await serial(() => reload($))
       const view = await read($, stView)
       if (view.kind === 'connected') {
         await $.ui.open({ id: PANE, title: view.flow.title })

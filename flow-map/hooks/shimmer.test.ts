@@ -60,3 +60,9 @@ test('桁数に収まるよう末尾を切る', () => {
   expect(truncateToWidth('離職率の推移', 7)).toBe('離職率…')
   expect(truncateToWidth('abc', 3)).toBe('abc')
 })
+
+test('U+1F000 より前の絵文字(✅ ⭐ ⚡ ❌ ⏳)と 🟢 🆕 を 2 桁、✓ ○ ◐ と罫線を 1 桁として数える', () => {
+  expect(displayWidth('✅⭐⚡❌⏳')).toBe(10)
+  expect(displayWidth('🟢🆕')).toBe(4)
+  expect(displayWidth('✓○◐╭─│')).toBe(6)
+})
