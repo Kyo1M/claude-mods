@@ -468,13 +468,9 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
 async function afterTurn($: EngineInterface): Promise<void> {
   await update($, stWorking, () => false)
   const view = await read($, stView)
-  if (view.kind === 'init') {
-    // Claude が質問を返すなど、フローを作らずにターンを終えても、ツールを残して作成中のままにする。
-    // ほかのセッションなどでフローができていれば、それに接続する
-    const found = await scan($, await read($, stRoot))
-    if (found.some(f => f.loaded.ok)) await connect($)
-    return
-  }
+  // Claude が質問を返すなど、フローを作らずにターンを終えても、ツールを残して作成中のままにする
+  // (やめるときは /flow off か /flow <名前>)
+  if (view.kind === 'init') return
   if (view.kind === 'error') {
     // 直されたファイルに戻る
     await reload($)

@@ -308,6 +308,15 @@ test('/flow init の後、Claude が質問を返してターンを終えても�
   expect(resultText(await set($, { name: 'plan', title: '計画', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/plan.flow.yaml を作り')
 })
 
+test('既存のフローがあっても、/flow init の間はターンの終わりに接続し直さない', async ($, on) => {
+  const w = world(on)
+  w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+  await start($, w)
+  await $.command.run({ command: 'flow', args: 'init' } as never)
+  await endTurn($, w)
+  expect(resultText(await set($, { name: 'second', title: '2本目', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/second.flow.yaml を作り')
+})
+
 test('読めなくなったファイルが直ったら、ターンの終わりに戻る', async ($, on) => {
   const w = world(on)
   const path = `${DIR}/attrition.flow.yaml`
@@ -396,6 +405,17 @@ describe('自動検出(続き)', () => {
     await w.clock.settle()
     await $.command.run({ command: 'flow', args: 'off' } as never)
     expect((await submit($, '別件')).context ?? []).toEqual([])
+  })
+
+  test('gh pr create の出力の PR を、現在の行に付ける', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: 'https://github.com/o/r/pull/12\n', stderr: '', interrupted: false } }) as never)
+    await start($, w)
+    await mark($, { event: 'start', target: 'q1' })
+    await $.tool.call({ tool: 'Bash', command: 'gh pr create --fill' } as never)
+    await w.clock.settle()
+    expect(w.flowAt('attrition').steps[1]?.items[0]?.artifacts).toEqual([{ url: 'https://github.com/o/r/pull/12', auto: true }])
   })
 
   test('新しいフォルダの中は、.gitignore の対象を除いて拾う', async ($, on) => {
