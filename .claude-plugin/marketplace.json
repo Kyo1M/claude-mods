@@ -16,6 +16,11 @@
       "description": "返答の中の貼り付け用ブロックの右上にコピーアイコンを出す"
     },
     {
+      "name": "flow-map",
+      "source": "./flow-map",
+      "description": "長い作業のフローと現在地を、セッションをまたいでプロンプトの上とペインに出す"
+    },
+    {
       "name": "gemini",
       "source": "./gemini",
       "description": "Gemini API をレビュアーと相談役として呼ぶ"
