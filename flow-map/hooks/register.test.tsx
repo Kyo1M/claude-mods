@@ -46,6 +46,8 @@ function world(on: On) {
     listed: 0,
     /** 会話を読んだ回数(接続の処理のたびに読む) */
     messageReads: 0,
+    /** ペインを閉じた回数 */
+    closed: 0,
     noVersion: false,
     ran: [] as string[][],
     submitted: [] as { text: string; context?: readonly string[] }[],
@@ -121,7 +123,10 @@ function world(on: On) {
     state.opened.push(e.id)
     return { value: { isPlaced: true } }
   })
-  on('ui.close', () => ({ value: undefined }))
+  on('ui.close', () => {
+    state.closed += 1
+    return { value: undefined }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.scroll', () => ({}))
   on('ui.copy', (_, e) => {
@@ -772,6 +777,19 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
+  test('[閉じる] でペインだけを閉じ、接続は保つ', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(60, 20))
+    expect((await ui.find({ key: 'close' }))?.props.hotkey).toBe('q')
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+    expect(w.state.closed).toBe(1)
+    const line = await $.ui.mount(band())
+    expect((await line.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
+    await line.unmount()
+  })
+
   test('選んでいた箱が無くなっても [経路へ] で戻れる', async ($, on) => {
     const w = world(on)
     await started($, w)
@@ -855,6 +873,7 @@ describe('ペインの図', () => {
         onSelect: noop,
         onMove: noop,
         onCopy: noop,
+        onClose: noop,
       })
     })
     const ui = await $.ui.mount({ ...pane(40, 20), requestId: 'fault-test' })
