@@ -1,8 +1,9 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import type { TestBody } from 'claude-code/testing'
+import type { Mounted, MountTarget, TestBody } from 'claude-code/testing'
 
-import { createFlow, readFlow, writeFlow } from './flow'
+import { applyMark, createFlow, readFlow, writeFlow } from './flow'
 import type { Flow } from './flow'
+import { drawPane } from './view'
 
 type On = Parameters<TestBody>[1]
 type $ = Parameters<TestBody>[0]
@@ -38,6 +39,10 @@ function world(on: On) {
     changes: [] as { path: string; state: 'untracked' | 'added' }[],
     tools: [] as string[],
     opened: [] as string[],
+    copies: [] as string[],
+    /** fs.stat の回数と、版を返さないか */
+    stats: 0,
+    noVersion: false,
     ran: [] as string[][],
     submitted: [] as { text: string; context?: readonly string[] }[],
     /** 読んだ直後に、ほかのセッションの書き込みを差し込む */
@@ -59,8 +64,9 @@ function world(on: On) {
   on('vcs.detect', () => ({ vcs: 'git', root: ROOT, mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null }))
   on('vcs.status', () => ({ changes: state.changes, unpublished: 0 }))
   on('fs.stat', (_, e) => {
+    state.stats += 1
     const file = files.get(e.path)
-    if (file) return { value: { kind: 'file', size: file.text.length, mtimeMs: 0, isLink: false, version: file.version, realPath: e.path } }
+    if (file) return { value: { kind: 'file', size: file.text.length, mtimeMs: 0, isLink: false, ...(state.noVersion ? {} : { version: file.version }), realPath: e.path } }
     if ([...files.keys()].some(p => p.startsWith(`${e.path}/`))) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
     throw new Error(`ENOENT ${e.path}`)
   })
@@ -106,6 +112,10 @@ function world(on: On) {
   })
   on('ui.close', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
+  on('ui.copy', (_, e) => {
+    state.copies.push(e.text)
+    return { value: { isCopied: true } }
+  })
   on('process.run', (_, e) => {
     state.ran.push([...e.argv])
     const dir = e.argv[0] === 'git' ? e.argv[e.argv.length - 1] : undefined
@@ -157,14 +167,15 @@ const band = (bodyColumns = 120, isWorking = false) =>
     props: { isWorking, bodyColumns, hasSurvey: false, maxRows: 3 },
   }) as never
 
-const pane = () =>
+const pane = (bodyColumns = 100, bodyRows = 40, isFullscreen = true): MountTarget<'terminal', 'Pane'> =>
   ({
     plugin: 'flow-map',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'flow-map',
-    props: { title: 'flow', isFocused: false, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
-  }) as never
+    props: { title: 'flow', isFocused: false, bodyColumns, placement: 'dock', scroll: { offset: 0, bodyRows }, view: {} },
+    viewport: { isFullscreen, columns: 160, rows: 50 },
+  }) as unknown as MountTarget<'terminal', 'Pane'>
 
 const mark = ($: $, input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__flow-map__flow_mark', ...input } as never)
 const set = ($: $, input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__flow-map__flow_set', ...input } as never)
@@ -179,7 +190,10 @@ const endTurn = async ($: $, w: World) => {
   await w.clock.settle()
 }
 const glows = async (ui: { findAll: (q: { type: string }) => Promise<readonly { props: Record<string, unknown> }[]> }) =>
-  (await ui.findAll({ type: 'Client' })).map(c => (c.props.props as { active: boolean }).active)
+  (await ui.findAll({ type: 'Client' })).map(c => {
+    const props = c.props.props as { active?: boolean; working?: boolean }
+    return props.active ?? props.working
+  })
 
 describe('接続', () => {
   test('フローのファイルが無いリポジトリでは何も出さない', async ($, on) => {
@@ -525,6 +539,7 @@ describe('表示', () => {
     await mark($, { event: 'start', target: 'q1' })
     await mark($, { event: 'artifact_add', target: 'q1', artifacts: [{ path: 'out/trend.md' }] })
     const ui = await $.ui.mount(pane())
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
     await ui.press({ key: 'art:q1:0' })
     await w.clock.settle()
     expect(w.state.ran).toEqual([['open', `${ROOT}/out/trend.md`]])
@@ -538,5 +553,322 @@ describe('表示', () => {
     const ui = await $.ui.mount({ ...(band() as object), surface: 'desktop' } as never)
     expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toBe('engine')
     await ui.unmount()
+  })
+})
+
+// ---------------------------------------------------------------- ペインの図
+
+function wide(): Flow {
+  const made = createFlow(
+    {
+      name: 'attrition',
+      title: '離職率の分析',
+      steps: [
+        { id: 'plan', title: '計画' },
+        { id: 'design', title: '分析設計' },
+        { id: 'nb', title: 'notebook', items: [{ id: 'q1', title: '対象の基本情報' }, { id: 'q2', title: '離職率の推移' }] },
+        { id: 'report', title: 'レポート' },
+        { id: 'share', title: '共有' },
+      ],
+    },
+    { now: '2026-12-10T09:00:00+09:00', session: 'old00000' },
+  )
+  if (!made.ok) throw new Error(made.reason)
+  return made.flow
+}
+
+type Ui = Mounted<'terminal', 'Pane'>
+
+/** 図の部品が描いた行(1 行目は外の工程の数) */
+const graphLines = async (ui: Ui) => (await ui.findAll({ type: 'Text', in: 'graph' })).filter(t => t.props.wrap === 'truncate-end').map(t => t.text)
+const paneText = async (ui: Ui) => (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+const graphProps = async (ui: Ui) => {
+  const client = (await ui.findAll({ type: 'Client' })).find(c => c.key === 'graph')
+  return client?.props as { height: number; props: { move: { seq: number; kind: string; step?: string }; selected: string | null; working: boolean } } | undefined
+}
+const drag = async (ui: Ui, from: [number, number], to: [number, number]) => {
+  await ui.pointer({ type: 'down', x: from[0], y: from[1], button: 'left' })
+  await ui.pointer({ type: 'move', x: to[0], y: to[1], button: 'left' })
+  await ui.pointer({ type: 'up', x: to[0], y: to[1], button: 'left' })
+}
+const click = async (ui: Ui, at: [number, number]) => {
+  await ui.pointer({ type: 'down', x: at[0], y: at[1], button: 'left' })
+  await ui.pointer({ type: 'up', x: at[0], y: at[1], button: 'left' })
+}
+
+/** 計画・分析設計を終え、q2 を始めたフローに接続する */
+async function started($: $, w: World) {
+  w.put(`${DIR}/attrition.flow.yaml`, writeFlow(wide()))
+  await start($, w)
+  await mark($, { event: 'done', target: 'plan', note: 'plan.md' })
+  await mark($, { event: 'done', target: 'design', note: '合意' })
+  await mark($, { event: 'start', target: 'q2' })
+}
+
+describe('ペインの図', () => {
+  test('開いたときは現在地の工程を中央にし、外の工程の数を 1 行目に出す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    const lines = await graphLines(ui)
+    expect(lines[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
+    expect(lines.join('\n')).toContain('◐ notebook')
+    await ui.unmount()
+  })
+
+  test('図の行数は、ペインの行数の 6 割で 6 行を残す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    for (const [rows, height] of [
+      [38, 22],
+      [13, 7],
+      [8, 4],
+    ] as const) {
+      const ui = await $.ui.mount(pane(60, rows))
+      expect((await graphProps(ui))?.height).toBe(height)
+      await ui.unmount()
+    }
+  })
+
+  test('ドラッグで図が動き、注目の工程が [次 ▶] の基準になる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await drag(ui, [30, 3], [6, 3])
+    expect((await graphLines(ui)).join('\n')).toContain('○ レポート')
+    await ui.press({ key: 'move:next' })
+    expect((await graphProps(ui))?.props.move).toMatchObject({ kind: 'step', step: 'share' })
+    await ui.unmount()
+  })
+
+  test('1 セル以内の動きは押す操作になり、箱を押すと下の領域が詳細になり、[経路へ] で戻る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    const before = await graphLines(ui)
+    await drag(ui, [20, 2], [21, 3])
+    expect(await graphLines(ui)).toEqual(before)
+    expect(await paneText(ui)).toContain('詳細: notebook')
+    expect(await paneText(ui)).toContain('対象の基本情報')
+    expect((await graphProps(ui))?.props.selected).toBe('nb')
+    await ui.press({ key: 'back' })
+    expect(await paneText(ui)).toContain('── 経路')
+    // 何も無いところを押しても戻る
+    await click(ui, [20, 2])
+    await click(ui, [20, 15])
+    expect(await paneText(ui)).not.toContain('詳細:')
+    await ui.unmount()
+  })
+
+  test('通し番号が変わったときだけ図を動かし、同じ現在地の読み直しではドラッグした位置を保つ', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await drag(ui, [30, 3], [6, 3])
+    const dragged = await graphLines(ui)
+    await mark($, { event: 'artifact_add', target: 'q2', artifacts: [{ path: 'out/a.md' }] })
+    expect(await graphLines(ui)).toEqual(dragged)
+    const seq = (await graphProps(ui))?.props.move.seq ?? 0
+    await ui.press({ key: 'move:current' })
+    await ui.press({ key: 'move:current' })
+    expect((await graphProps(ui))?.props.move).toMatchObject({ seq: seq + 2, kind: 'current' })
+    expect((await graphLines(ui))[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
+    await ui.press({ key: 'move:down' })
+    expect((await graphProps(ui))?.props.move).toMatchObject({ kind: 'scroll' })
+    await ui.unmount()
+  })
+
+  test('横道を開くと現在地に寄せ、横道の箱の全体が図に入る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 16))
+    await drag(ui, [30, 3], [6, 3])
+    await mark($, { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } })
+    const lines = (await graphLines(ui)).join('\n')
+    expect(lines).toContain('↳ 3月の欠損の調')
+    expect(lines).toContain('データの異常・S2')
+    await ui.unmount()
+  })
+
+  test('ターンの実行中だけ光のコマが進み、動きを減らす設定では止まる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    const colors = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.props.color).join(',')
+    const idle = await colors()
+    await ui.advance(500)
+    expect(await colors()).toBe(idle)
+    await turn($, w)
+    expect((await graphProps(ui))?.props.working).toBe(true)
+    const first = await colors()
+    await ui.advance(250)
+    expect(await colors()).not.toBe(first)
+    await ui.setMotionReduced(true)
+    const reduced = await colors()
+    await ui.advance(250)
+    expect(await colors()).toBe(reduced)
+    await ui.unmount()
+  })
+
+  test('選んでいる箱の枠は太字になる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    const bold = (await ui.findAll({ type: 'Text', in: 'graph' })).filter(t => t.props.bold === true).map(t => t.text)
+    expect(bold.some(t => t.startsWith('╭'))).toBe(true)
+    await ui.unmount()
+  })
+
+  test('fullscreen でない表示では、[次 ▶] で動かした先の工程を選ぶ', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 16, false))
+    await ui.press({ key: 'move:next' })
+    expect(await paneText(ui)).toContain('詳細: レポート')
+    await ui.press({ key: 'move:current' })
+    expect(await paneText(ui)).toContain('詳細: notebook')
+    await ui.unmount()
+  })
+
+  test('図の部品が外されたときは、図の代わりに 1 行を出し、ボタンと下の領域はそのまま使える', async ($, on) => {
+    on('ui.render', { component: 'Pane', requestId: 'fault-test' }, ($$, e, next) => {
+      if (e.surface !== 'terminal') return next(e)
+      const noop = () => undefined
+      return drawPane($$.ui.resolve(e), {
+        flow: wide(),
+        file: 'docs/flows/attrition.flow.yaml',
+        width: 40,
+        rows: 20,
+        working: false,
+        selected: { kind: 'none' },
+        move: { seq: 0, kind: 'current' },
+        fault: 'RangeError',
+        onOpen: noop,
+        onSelect: noop,
+        onMove: noop,
+        onCopy: noop,
+      })
+    })
+    const ui = await $.ui.mount({ ...pane(40, 20), requestId: 'fault-test' })
+    expect(await paneText(ui)).toContain('図を描けません: RangeError')
+    expect(await ui.find({ type: 'Client' })).toBeUndefined()
+    expect(await ui.find({ key: 'move:next' })).toBeDefined()
+    expect(await paneText(ui)).toContain('── 経路')
+    await ui.unmount()
+  })
+
+  test('別のフローに接続し直すと、選んでいる箱が解除される', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.put(`${DIR}/other.flow.yaml`, writeFlow(sample('別の作業')))
+    const ui = await $.ui.mount(pane(40, 20))
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    expect(await paneText(ui)).toContain('詳細: notebook')
+    await ui.unmount()
+    await $.command.run({ command: 'flow', args: 'other' } as never)
+    const again = await $.ui.mount(pane(40, 20))
+    expect(await paneText(again)).not.toContain('詳細:')
+    await again.unmount()
+  })
+})
+
+describe('セッションの印', () => {
+  test('最初の更新で完全な ID が記録され、印を押すと出て、[コピー] で渡る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    expect(w.flowAt('attrition').sessions.at(-1)).toMatchObject({ id: 'sess1111', full: 'sess1111-aaaa' })
+    const ui = await $.ui.mount(pane(60, 20))
+    await ui.press({ key: 'session:sess1111' })
+    expect(await paneText(ui)).toContain('sess1111-aaaa')
+    await ui.press({ key: 'copy-session' })
+    expect(w.state.copies).toEqual(['sess1111-aaaa'])
+    await ui.unmount()
+  })
+
+  test('完全な ID の無いファイルを読め、同じセッションの次の更新で補われる。無い間は先頭 8 桁を出す', async ($, on) => {
+    const w = world(on)
+    const flow = wide()
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow({ ...flow, sessions: [{ id: 'sess1111', started: '2026-12-10T09:00:00+09:00' }] }))
+    await start($, w)
+    const ui = await $.ui.mount(pane(60, 20))
+    await ui.press({ key: 'session:sess1111' })
+    expect(await paneText(ui)).toContain('完全な ID は記録されていません')
+    await ui.press({ key: 'copy-session' })
+    expect(w.state.copies).toEqual(['sess1111'])
+    await ui.unmount()
+    await mark($, { event: 'start', target: 'plan' })
+    expect(w.flowAt('attrition').sessions).toEqual([{ id: 'sess1111', full: 'sess1111-aaaa', started: '2026-12-10T09:00:00+09:00' }])
+  })
+
+  test('セッションが 5 つ以上あるときは、新しい 4 つの印と +N を出す', async ($, on) => {
+    const w = world(on)
+    const sessions = Array.from({ length: 6 }, (_, i) => ({ id: `s000000${i}`, started: '2026-12-10T09:00:00+09:00' }))
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow({ ...wide(), sessions }))
+    await start($, w)
+    const ui = await $.ui.mount(pane(80, 20))
+    const labels = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label)).filter(l => /^S\d|^\+\d/.test(l))
+    expect(labels).toEqual(['S3', 'S4', 'S5', 'S6', '+2'])
+    await ui.press({ key: 'sessions' })
+    expect(await paneText(ui)).toContain('s0000000')
+    await ui.unmount()
+  })
+})
+
+describe('ほかのセッションの更新', () => {
+  test('接続している間は、ファイルの版が変わるとターンが動かなくても表示が変わる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(band())
+    const other = applyMark(w.flowAt('attrition'), { event: 'done', target: 'q2', note: 'x' }, { now: '2026-12-10T10:00:00+09:00', session: 'other000' })
+    if (!other.ok) throw new Error(other.reason)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(other.flow))
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).not.toContain('(未選択)')
+    await w.clock.advance(3000)
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('(未選択)')
+    await ui.unmount()
+  })
+
+  test('版が返らないときも、内容が変われば表示が変わる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.state.noVersion = true
+    const other = applyMark(w.flowAt('attrition'), { event: 'done', target: 'q2', note: 'x' }, { now: '2026-12-10T10:00:00+09:00', session: 'other000' })
+    if (!other.ok) throw new Error(other.reason)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(other.flow))
+    await w.clock.advance(3000)
+    const ui = await $.ui.mount(band())
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('(未選択)')
+    await ui.unmount()
+  })
+
+  test('読めない状態のファイルが直ると、ターンが動かなくても表示が戻る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const good = w.files.get(`${DIR}/attrition.flow.yaml`)?.text ?? ''
+    w.put(`${DIR}/attrition.flow.yaml`, 'version: 1\ntitle: [broken\n')
+    await w.clock.advance(3500)
+    const broken = await $.ui.mount(band())
+    expect((await broken.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('フローを読めません')
+    await broken.unmount()
+    w.put(`${DIR}/attrition.flow.yaml`, good)
+    await w.clock.advance(3500)
+    const fixed = await $.ui.mount(band())
+    expect((await fixed.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
+    await fixed.unmount()
+  })
+
+  test('接続の処理を 2 回走らせてもタイマーは 1 つで、/flow off で止まる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await $.session.end({ reason: 'clear', sessionId: 'sess1111-aaaa' } as never)
+    await w.clock.advance(600)
+    w.state.stats = 0
+    await w.clock.advance(3000)
+    expect(w.state.stats).toBe(1)
+    await $.command.run({ command: 'flow', args: 'off' } as never)
+    w.state.stats = 0
+    await w.clock.advance(9000)
+    expect(w.state.stats).toBe(0)
   })
 })

@@ -401,3 +401,19 @@ test('リストのはずのキーがマップなら、崩れたファイルと�
   expect(read.ok).toBe(false)
   if (!read.ok) expect(read.reason).toContain('sessions')
 })
+
+test('セッションの完全な ID を読み書きでき、無い行も読める。記録済みのセッションに無ければ補う', () => {
+  const full = { ...ctx, full: '3f9a1c2e-1111-2222' }
+  let flow = touchSession(made(), full)
+  expect(flow.sessions.at(-1)).toMatchObject({ id: '3f9a1c2e', full: '3f9a1c2e-1111-2222' })
+  const read = readFlow(writeFlow(flow))
+  expect(read.ok && read.flow.sessions.at(-1)).toMatchObject({ full: '3f9a1c2e-1111-2222' })
+
+  const bare = { ...made(), sessions: [{ id: '3f9a1c2e', started: ctx.now }] }
+  const text = writeFlow(bare)
+  expect(text).not.toContain('full')
+  const again = readFlow(text)
+  expect(again.ok && again.flow.sessions).toEqual([{ id: '3f9a1c2e', started: ctx.now }])
+  flow = touchSession(bare, full)
+  expect(flow.sessions).toEqual([{ id: '3f9a1c2e', full: '3f9a1c2e-1111-2222', started: ctx.now }])
+})
