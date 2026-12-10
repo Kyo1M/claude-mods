@@ -616,18 +616,25 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
-  test('図の行数は、ペインの行数の 6 割で 6 行を残す', async ($, on) => {
+  test('図の行数は、ペインの行数の 6 割で 6 行を残し、図の中身が少なければ中身の行数まで縮める', async ($, on) => {
     const w = world(on)
     await started($, w)
+    // 中身は 外の工程の行 1 + 工程の箱 6 行
     for (const [rows, height] of [
-      [38, 22],
+      [38, 7],
       [13, 7],
+      [11, 5],
       [8, 4],
     ] as const) {
       const ui = await $.ui.mount(pane(60, rows))
       expect((await graphProps(ui))?.height).toBe(height)
       await ui.unmount()
     }
+    // 横道を開くと、その箱の分だけ伸びる
+    await mark($, { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } })
+    const ui = await $.ui.mount(pane(60, 38))
+    expect((await graphProps(ui))?.height).toBe(12)
+    await ui.unmount()
   })
 
   test('ドラッグで図が動き、注目の工程が [次 ▶] の基準になる', async ($, on) => {

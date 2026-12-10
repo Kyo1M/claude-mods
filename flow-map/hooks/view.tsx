@@ -8,7 +8,7 @@ import type { Elements, RenderElement } from 'claude-code'
 import type { FlowMapMove, FlowMapSelection } from '../types'
 import { findDetour, findRow } from './flow'
 import type { Artifact, Detour, Flow, Item, LogEntry, Step } from './flow'
-import { graphModel, graphRows } from './layout'
+import { graphHeight, graphModel } from './layout'
 import { COLOR, STATUS_COLOR } from './palette'
 import { bandLeft, bandModel, EVENT_LABEL, itemCount, KIND_LABEL, MARK, sessionLabel, shortTime, STALE_TURNS } from './summary'
 import type { Band } from './summary'
@@ -161,9 +161,8 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
   const detourLines = (detour: Detour, indent: string): RenderElement[] => {
     const isOpen = detour.status === 'open'
     const meta = [KIND_LABEL[detour.kind], startedBy(flow, detour)].filter(Boolean).join('・')
-    const out: RenderElement[] = [
-      <Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}↳ ${detour.title}(${meta})${!isOpen && detour.result ? ` → ${detour.result}` : ''}`}</Text>,
-    ]
+    const out: RenderElement[] = [<Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}↳ ${detour.title}(${meta})`}</Text>]
+    if (!isOpen && detour.result) out.push(<Text color={COLOR.gray}>{`${indent}  → ${detour.result}`}</Text>)
     const arts = artifactRow(detour.id, detour.artifacts, `${indent}  `)
     if (arts) out.push(arts)
     return out
@@ -303,7 +302,8 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
     </Box>
   )
 
-  const g = graphRows(args.rows)
+  const model = graphModel(flow)
+  const g = graphHeight(model, args.width, args.rows)
   const graph =
     args.fault !== undefined ? (
       <Box height={g}>
@@ -315,7 +315,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
         module="./graph.tsx"
         width={args.width}
         height={g}
-        props={{ model: graphModel(flow), columns: args.width, rows: g, working: args.working, selected: selected.kind === 'box' ? selected.id : null, move: args.move }}
+        props={{ model, columns: args.width, rows: g, working: args.working, selected: selected.kind === 'box' ? selected.id : null, move: args.move }}
       />
     )
 

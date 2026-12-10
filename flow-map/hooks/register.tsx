@@ -13,7 +13,7 @@ import type { DetectOptions } from './detect'
 import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
 import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
 import { artifactAskText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
-import { currentTarget, graphModel, graphRows, stepIndex } from './layout'
+import { currentTarget, graphHeight, graphModel, stepIndex } from './layout'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
 import type { MoveButton } from './view'
 
@@ -850,7 +850,7 @@ export const register: Register = (on, options) => {
           void update($, stSelected, () => selection)
         },
         onMove: button => {
-          void moveGraph($, button, view.flow, graphRows(e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
+          void moveGraph($, button, view.flow, graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
         },
         onCopy: text => {
           void $.ui

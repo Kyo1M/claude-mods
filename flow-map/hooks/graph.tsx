@@ -144,7 +144,7 @@ const Graph: ClientModule<GraphProps, GraphState> = (props, surface) => {
   return (
     <Box flexDirection="column" width={columns} height={props.rows}>
       <Text color={COLOR.gray} wrap="truncate-end">
-        {leftMark + (rightMark ? ' '.repeat(gap) + rightMark : '')}
+        {leftMark + (rightMark ? ' '.repeat(gap) + rightMark : '') || ' '}
       </Text>
       {lines.map(runs => (
         <Text wrap="truncate-end">

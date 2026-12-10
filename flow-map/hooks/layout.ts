@@ -407,3 +407,8 @@ export function isDrag(dx: number, dy: number): boolean {
 export function graphRows(bodyRows: number): number {
   return Math.max(4, Math.min(Math.floor(bodyRows * 0.6), bodyRows - 6))
 }
+
+/** 図の部品の行数: graphRows を上限に、図の中身(外の工程の行を含む)が収まる行数まで縮める */
+export function graphHeight(model: GraphModel, columns: number, bodyRows: number): number {
+  return Math.min(graphRows(bodyRows), layoutGraph(model, columns).height + 1)
+}
