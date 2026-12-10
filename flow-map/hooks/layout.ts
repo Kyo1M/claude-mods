@@ -8,7 +8,7 @@
 import { openDetours } from './flow'
 import type { Detour, Flow, Item, RowStatus, Step } from './flow'
 import { COLOR, STATUS_COLOR } from './palette'
-import { charWidth, shimmerRuns, truncateToWidth, displayWidth } from './shimmer'
+import { charWidth, shimmerRuns, truncateToWidth, displayWidth, wrapToWidth } from './shimmer'
 import { itemCount, KIND_LABEL, MARK, position, sessionLabel } from './summary'
 
 // ---------------------------------------------------------------- 図の中身(フックが組み立てて部品に渡す)
@@ -162,6 +162,15 @@ function put(layout: Layout, x: number, y: number, text: string, fg: string, bol
   layout.height = Math.max(layout.height, y + 1)
 }
 
+/**
+ * 箱の幅で折り返し、2 行目からは 2 桁下げる(印や ↳ の後ろにそろえる)。
+ * first は 1 行目の桁数、width は箱の中の桁数
+ */
+export function wrapHanging(text: string, first: number, width: number): string[] {
+  const [head = '', ...rest] = wrapToWidth(text, first, width - 2)
+  return [head, ...rest.map(line => `  ${line}`)]
+}
+
 /** 幅に合わせて切り、足りない分を空白で埋める */
 export function fitTo(text: string, width: number): string {
   const cut = truncateToWidth(text, width)
@@ -202,27 +211,33 @@ export function layoutGraph(model: GraphModel, columns: number, selected: string
     let y = 0
     put(layout, x, y, hLine(w, border, '╭', '╮'), border.fg, border.bold)
     y += 1
-    // 見出しの行:印と題、項目の数(右寄せ)
+    // 見出しの行:印と題(箱の幅で折り返す)、項目の数(1 行目の右寄せ)
     const count = step.count ? ` ${step.count}` : ''
-    const head = fitTo(`${MARK[step.status]} ${step.title}`, inner - displayWidth(count))
-    boxRow(layout, x, y, w, border, () => {
-      put(layout, x + 2, y, head, color, step.status === 'doing')
-      if (count) put(layout, x + 2 + inner - displayWidth(count), y, count, COLOR.gray)
+    const heads = wrapHanging(`${MARK[step.status]} ${step.title}`, inner - displayWidth(count), inner)
+    heads.forEach((head, i) => {
+      boxRow(layout, x, y, w, border, () => {
+        put(layout, x + 2, y, fitTo(head, inner), color, step.status === 'doing')
+        if (count && i === 0) put(layout, x + 2 + inner - displayWidth(count), y, count, COLOR.gray)
+      })
+      if (glow.has(step.id)) layout.texts.push({ id: step.id, x: x + 2, y, text: head, color, highlight: COLOR.glow })
+      y += 1
     })
-    if (glow.has(step.id)) layout.texts.push({ id: step.id, x: x + 2, y, text: head.trimEnd(), color, highlight: COLOR.glow })
-    y += 1
     if (step.lines.length > 0) {
       put(layout, x, y, hLine(w, border, '├', '┤'), border.fg, border.bold)
       y += 1
       for (const line of step.lines) {
-        const text = line.arrow ? `${fitTo(line.text, inner - 2)} ↳` : fitTo(line.text, inner)
         const fg = lineColor(line)
-        boxRow(layout, x, y, w, border, () => {
-          put(layout, x + 2, y, line.arrow ? text.slice(0, -1) : text, fg, line.id !== undefined && (glow.has(line.id) || line.id === model.row))
-          if (line.arrow) put(layout, x + 2 + inner - 1, y, '↳', COLOR.amber)
+        const bold = line.id !== undefined && (glow.has(line.id) || line.id === model.row)
+        // 横道の印 ↳ は 1 行目の右端に置く
+        const parts = wrapHanging(line.text, line.arrow ? inner - 2 : inner, inner)
+        parts.forEach((part, i) => {
+          boxRow(layout, x, y, w, border, () => {
+            put(layout, x + 2, y, fitTo(part, inner), fg, bold)
+            if (line.arrow && i === 0) put(layout, x + 2 + inner - 1, y, '↳', COLOR.amber)
+          })
+          if (line.id !== undefined && glow.has(line.id)) layout.texts.push({ id: line.id, x: x + 2, y, text: part, color: fg, highlight: COLOR.glow })
+          y += 1
         })
-        if (line.id !== undefined && glow.has(line.id)) layout.texts.push({ id: line.id, x: x + 2, y, text: fitTo(line.text, line.arrow ? inner - 2 : inner).trimEnd(), color: fg, highlight: COLOR.glow })
-        y += 1
       }
     }
     put(layout, x, y, hLine(w, border, '╰', '╯'), border.fg, border.bold)
@@ -237,14 +252,21 @@ export function layoutGraph(model: GraphModel, columns: number, selected: string
       const top = y + 2
       put(layout, x, top, hLine(w, dBorder, '╭', '╮'), dBorder.fg, dBorder.bold)
       put(layout, x + 2, top, '┴', dColor, dBorder.bold)
-      const title = fitTo(`↳ ${detour.title}`, inner)
-      boxRow(layout, x, top + 1, w, dBorder, () => put(layout, x + 2, top + 1, title, dColor, detour.open))
-      if (glow.has(detour.id)) layout.texts.push({ id: detour.id, x: x + 2, y: top + 1, text: title.trimEnd(), color: dColor, highlight: COLOR.amberGlow })
-      let bottom = top + 2
-      if (detour.sub) {
-        boxRow(layout, x, top + 2, w, dBorder, () => put(layout, x + 2, top + 2, fitTo(detour.sub, inner), dColor))
-        bottom = top + 3
+      let row = top + 1
+      for (const part of wrapHanging(`↳ ${detour.title}`, inner, inner)) {
+        const at = row
+        boxRow(layout, x, at, w, dBorder, () => put(layout, x + 2, at, fitTo(part, inner), dColor, detour.open))
+        if (glow.has(detour.id)) layout.texts.push({ id: detour.id, x: x + 2, y: at, text: part, color: dColor, highlight: COLOR.amberGlow })
+        row += 1
       }
+      if (detour.sub) {
+        for (const part of wrapHanging(detour.sub, inner, inner)) {
+          const at = row
+          boxRow(layout, x, at, w, dBorder, () => put(layout, x + 2, at, fitTo(part, inner), dColor))
+          row += 1
+        }
+      }
+      const bottom = row
       put(layout, x, bottom, hLine(w, dBorder, '╰', '╯'), dBorder.fg, dBorder.bold)
       layout.hits.push({ id: detour.id, kind: 'detour', step: step.id, x, y: top, w, h: bottom - top + 1 })
       y = bottom

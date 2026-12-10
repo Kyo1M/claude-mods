@@ -114,6 +114,12 @@ let seenVersion: number | undefined
 let polledVersion: number | undefined
 /** 最後に接続したフローのファイル。別のフローに接続し直したときだけペインの選択と図の位置を戻す */
 let paneFile: string | undefined
+/** 最後に描いたペインの図の位置(ペインの本文の行)。ホイールが図の上かを見るのに使う */
+let graphRowsAt: { top: number; rows: number } | undefined
+/** ホイールの 1 目盛りで図を横に動かす桁数 */
+const WHEEL_COLUMNS = 4
+/** 図の上の行数(見出しとボタンの行) */
+const HEADER_ROWS = 2
 
 /** 設定。register で options から決める */
 const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true, autoCreate: true }
@@ -899,6 +905,16 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // 図の上での縦のホイール(二本指のスクロール)は、下の領域を送らずに図を横に動かす
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const at = graphRowsAt
+    const row = e.pointer?.row
+    if (e.origin.kind !== 'person' || row === undefined || at === undefined || row < at.top || row >= at.top + at.rows) return next(e)
+    if ((await read($, stView)).kind !== 'connected') return next(e)
+    await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, kind: 'pan', columns: e.by * WHEEL_COLUMNS }))
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     if (e.surface !== 'terminal') {
       const { Box } = $.ui.resolve(e)
@@ -908,6 +924,7 @@ export const register: Register = (on, options) => {
     const view = await read($, stView)
     const fault = await read($, stFault)
     if (view.kind === 'connected') {
+      graphRowsAt = { top: HEADER_ROWS, rows: graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows) }
       return drawPane(els, {
         flow: view.flow,
         file: view.file,

@@ -69,6 +69,36 @@ export function truncateToWidth(text: string, width: number): string {
   return `${out}…`
 }
 
+/**
+ * 桁数で折り返す。1 行目は first 桁、2 行目からは rest 桁。
+ * 英数字の語の途中で折り返すときは、その行に空白があれば空白で折り返す。折り返した行の頭の空白は落とす
+ */
+export function wrapToWidth(text: string, first: number, rest: number): string[] {
+  const lines: string[] = []
+  let line = ''
+  let used = 0
+  const limit = () => Math.max(1, lines.length === 0 ? first : rest)
+  for (const ch of text) {
+    const w = charWidth(ch.codePointAt(0) ?? 0)
+    if (w > 0 && used + w > limit() && line !== '') {
+      let carry = ''
+      const space = line.lastIndexOf(' ')
+      if (/[!-~]/.test(ch) && space > 0 && /^[!-~]+$/.test(line.slice(space + 1))) {
+        carry = line.slice(space + 1)
+        line = line.slice(0, space)
+      }
+      lines.push(line.replace(/ +$/, ''))
+      line = carry
+      used = displayWidth(carry)
+      if (line === '' && ch === ' ') continue
+    }
+    line += ch
+    used += w
+  }
+  if (line !== '' || lines.length === 0) lines.push(line.replace(/ +$/, ''))
+  return lines
+}
+
 export type Run = { text: string; color: string }
 
 export type ShimmerOptions = {

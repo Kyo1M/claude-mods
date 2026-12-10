@@ -17,6 +17,7 @@ import {
   panToCurrent,
   panToStep,
   pickItems,
+  wrapHanging,
 } from './layout'
 import type { GraphModel, Layout } from './layout'
 import { displayWidth } from './shimmer'
@@ -135,14 +136,17 @@ describe('配置', () => {
     expect(rowText(layout, 1)).toBe('│ ✓ 計画           │━━━━│ ✓ 分析設計       │━━━━│ ◐ notebook   1/3 │╌╌╌╌│ ○ レポート       │')
   })
 
-  test('全角を含む題を切っても、右の線の位置がどの行でもそろう', () => {
+  test('全角を含む題を折り返しても、右の線の位置がどの行でもそろう', () => {
     const layout = layoutGraph(graphModel(flowWith(DOING)), 60)
     const x = layout.stepX[2] ?? 0
     for (let y = 0; y < 7; y += 1) {
       const cell = layout.rows.get(y)?.get(x + 19)
       expect(['╮', '│', '┤', '╯']).toContain(cell?.ch)
     }
-    expect(rowText(layout, 4)).toContain('│ ◐ 問い2の離職… ↳ │')
+    expect(rowText(layout, 3)).toContain('│ ✓ 問い1の離職率  │')
+    expect(rowText(layout, 4)).toContain('│   の推移         │')
+    expect(rowText(layout, 5)).toContain('│ ◐ 問い2の離職  ↳ │')
+    expect(rowText(layout, 6)).toContain('│   率の推移       │')
   })
 
   test('結合する文字と絵文字を含む題でも、右の線の位置がそろう', () => {
@@ -176,8 +180,9 @@ describe('配置', () => {
   test('現在の行は、横道を開いている間も太字になる', () => {
     const layout = layoutGraph(graphModel(flowWith(DOING)), 60)
     const x = layout.stepX[2] ?? 0
-    expect(rowText(layout, 4).slice(x)).toContain('◐ 問い2')
-    expect(layout.rows.get(4)?.get(x + 2)?.bold).toBe(true)
+    expect(rowText(layout, 5).slice(x)).toContain('◐ 問い2')
+    expect(layout.rows.get(5)?.get(x + 2)?.bold).toBe(true)
+    expect(layout.rows.get(6)?.get(x + 4)?.bold).toBe(true)
     expect(layout.rows.get(3)?.get(x + 2)?.bold).toBe(false)
   })
 
@@ -268,5 +273,23 @@ describe('図を動かす', () => {
     expect(graphRows(16)).toBe(9)
     expect(graphRows(13)).toBe(7)
     expect(graphRows(8)).toBe(4)
+  })
+})
+
+describe('折り返し', () => {
+  test('題と項目は箱の幅で折り返し、2 行目からは 2 桁下げる。英数字の語は空白で折り返す', () => {
+    expect(wrapHanging('✓ 一覧への追加と PR', 16, 16)).toEqual(['✓ 一覧への追加と', '  PR'])
+    expect(wrapHanging('○ Claude と Codex のレビュー', 16, 16)).toEqual(['○ Claude と', '  Codex のレビュ', '  ー'])
+    expect(wrapHanging('短い題', 16, 16)).toEqual(['短い題'])
+    for (const line of wrapHanging('とても長い題を持つ工程の名前でも、どの行も幅に収まる', 14, 16)) expect(displayWidth(line)).toBeLessThanOrEqual(16)
+  })
+
+  test('折り返した題の分だけ箱が縦に伸び、横道はその下に付く', () => {
+    const made = createFlow({ title: 't', steps: [{ id: 'a', title: 'とても長い題を持つ工程の名前' }, { id: 'b', title: 'b' }] }, ctx)
+    if (!made.ok) throw new Error(made.reason)
+    const layout = layoutGraph(graphModel(made.flow), 60)
+    expect(rowText(layout, 1)).toContain('│ ○ とても長い題を │')
+    expect(rowText(layout, 2)).toContain('│   持つ工程の名前 │')
+    expect(layout.hits.find(h => h.id === 'a')?.h).toBe(4)
   })
 })
