@@ -47,6 +47,8 @@ function world(on: On) {
     submitted: [] as { text: string; context?: readonly string[] }[],
     /** 読んだ直後に、ほかのセッションの書き込みを差し込む */
     afterRead: undefined as ((path: string) => void) | undefined,
+    /** あれば、fs.read はこれが解けるまで返らない */
+    readGate: undefined as Promise<void> | undefined,
     /** ifVersion 付きの書き込みの回数(外れた回を含む) */
     writes: 0,
     /** git ls-files が新しいフォルダの中に並べるファイル */
@@ -71,7 +73,8 @@ function world(on: On) {
     throw new Error(`ENOENT ${e.path}`)
   })
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
-  on('fs.read', (_, e) => {
+  on('fs.read', async (_, e) => {
+    if (state.readGate) await state.readGate
     const file = files.get(e.path)
     if (!file) throw new Error(`ENOENT ${e.path}`)
     const hook = state.afterRead
@@ -685,6 +688,29 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
+  test('同じ工程の中で現在の行が変わったときも、現在地に寄せ直す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    await drag(ui, [30, 3], [6, 3])
+    expect((await graphLines(ui))[0]).not.toMatch(/^◀ \+1 +\+1 ▶$/)
+    await mark($, { event: 'start', target: 'q1' })
+    expect((await graphLines(ui))[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
+    await ui.unmount()
+  })
+
+  test('ペインを開いたまま、同じ工程を持つ別のフローに接続し直すと、現在地に寄せる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.put(`${DIR}/other.flow.yaml`, writeFlow({ ...w.flowAt('attrition'), title: '別の分析' }))
+    const ui = await $.ui.mount(pane(40, 20))
+    await drag(ui, [30, 3], [6, 3])
+    await $.command.run({ command: 'flow', args: 'other' } as never)
+    expect(await paneText(ui)).toContain('別の分析')
+    expect((await graphLines(ui))[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
+    await ui.unmount()
+  })
+
   test('横道を開くと現在地に寄せ、横道の箱の全体が図に入る', async ($, on) => {
     const w = world(on)
     await started($, w)
@@ -877,5 +903,44 @@ describe('ほかのセッションの更新', () => {
     w.state.stats = 0
     await w.clock.advance(9000)
     expect(w.state.stats).toBe(0)
+  })
+})
+
+describe('ほかのセッションの更新(続き)', () => {
+  test('読み直している間に /flow off しても、読んだ結果で接続に戻らない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const other = applyMark(w.flowAt('attrition'), { event: 'done', target: 'q2', note: 'x' }, { now: '2026-12-10T10:00:00+09:00', session: 'other000' })
+    if (!other.ok) throw new Error(other.reason)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(other.flow))
+    let open = () => {}
+    w.state.readGate = new Promise<void>(resolve => {
+      open = resolve
+    })
+    await w.clock.advance(3000)
+    await $.command.run({ command: 'flow', args: 'off' } as never)
+    w.state.readGate = undefined
+    open()
+    await w.clock.advance(100)
+    const ui = await $.ui.mount(band())
+    expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).not.toContain('いま:')
+    await ui.unmount()
+  })
+
+  test('接続先のファイルが一時的に無くなっても、戻ればターンが動かなくても接続に戻る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const path = `${DIR}/attrition.flow.yaml`
+    const text = w.files.get(path)?.text ?? ''
+    w.files.delete(path)
+    await w.clock.advance(3000)
+    const gone = await $.ui.mount(band())
+    expect((await gone.findAll({ type: 'Text' })).map(t => t.text).join('')).not.toContain('いま:')
+    await gone.unmount()
+    w.put(path, text)
+    await w.clock.advance(3000)
+    const back = await $.ui.mount(band())
+    expect((await back.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
+    await back.unmount()
   })
 })

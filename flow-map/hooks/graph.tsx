@@ -41,7 +41,8 @@ const FRAMES_PER_CYCLE = 16
 
 const keyOf = (model: GraphModel) => {
   const target = currentTarget(model)
-  return target ? `${target.step}/${target.box}` : ''
+  // 同じ工程の中で現在の行が変わったときも寄せ直すよう、光を当てる行も含める
+  return target ? `${target.step}/${target.box}/${model.glow.join(',')}` : ''
 }
 
 const view = (props: GraphProps) => ({ columns: Math.max(1, props.columns), rows: Math.max(1, props.rows - 1) })

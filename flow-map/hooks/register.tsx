@@ -225,6 +225,8 @@ async function resetPane($: EngineInterface): Promise<void> {
   await update($, stSelected, (): FlowMapSelection => ({ kind: 'none' }))
   await update($, stFocus, () => '')
   await update($, stFault, () => null)
+  // 図の部品が前のフローでの位置を引き継がないよう、現在地に寄せる指示を出す
+  await update($, stMove, (prev): FlowMapMove => ({ seq: prev.seq + 1, kind: 'current' }))
 }
 
 /**
@@ -234,7 +236,9 @@ async function resetPane($: EngineInterface): Promise<void> {
 function syncPoll($: EngineInterface): void {
   void (async () => {
     const view = await read($, stView)
-    const wanted = view.kind === 'connected' || view.kind === 'error'
+    const link = await read($, stLink)
+    // 接続先のファイルが一時的に見つからない・読めない間も、戻ったら接続し直せるよう確認を続ける
+    const wanted = view.kind === 'connected' || view.kind === 'error' || link?.mode === 'connected'
     if (wanted && poll === undefined) {
       poll = $.clock.every(POLL_MS, () => {
         void serial(() => pollOnce($)).catch(() => undefined)
@@ -253,7 +257,14 @@ async function pollOnce($: EngineInterface): Promise<void> {
     const root = await read($, stRoot)
     const stat = await $.fs.stat(abs(root, view.file)).catch(() => undefined)
     if (stat?.version !== undefined && stat.version === seenVersion) return
-  } else if (view.kind !== 'error') return
+  } else if (view.kind !== 'error') {
+    const link = await read($, stLink)
+    if (link?.mode !== 'connected' || !isFlowLink(link.file)) return
+    const root = await read($, stRoot)
+    const stat = await $.fs.stat(abs(root, link.file)).catch(() => undefined)
+    if (stat !== undefined) await connect($)
+    return
+  }
   await reload($)
 }
 
@@ -311,16 +322,20 @@ async function reload($: EngineInterface): Promise<Flow | undefined> {
   const loaded = await load($, root, view.file)
   if (loaded.ok) {
     seenVersion = loaded.version
-    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow)) await update($, stView, (): FlowMapView => ({ kind: 'connected', file: view.file, flow: loaded.flow }))
+    // 読んでいる間に別のフローへの接続や /flow off があったときは、その結果を上書きしない
+    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow))
+      await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'connected', file: view.file, flow: loaded.flow } : now))
     return loaded.flow
   }
   if (loaded.missing) {
     await connect($)
     return undefined
   }
-  await update($, stView, (): FlowMapView => ({ kind: 'error', message: loaded.message }))
+  await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'error', message: loaded.message } : now))
   return undefined
 }
+
+const sameFile = (view: FlowMapView, file: string) => view.kind === 'connected' && view.file === file
 
 type Written = { ok: true; flow: Flow; outcome: Outcome } | { ok: false; reason: string; flow?: Flow }
 
