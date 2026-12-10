@@ -1,0 +1,30 @@
+{
+  "name": "flow-map",
+  "version": "0.1.0",
+  "description": "長い作業のフローと現在地を、セッションをまたいでプロンプトの上とペインに出す",
+  "author": {
+    "name": "Kyo1M"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "flow_dir": {
+      "type": "string",
+      "title": "フローのファイルの置き場",
+      "description": "作業ツリーのルートからの相対パス。, で区切って複数書くと、すべてを探し、新しいフローは最初のフォルダに作る",
+      "default": "docs/flows"
+    },
+    "auto_open_pane": {
+      "type": "boolean",
+      "title": "ペインを自動で開く",
+      "description": "フローに接続したとき、fullscreen の表示ならペインを自動で開く",
+      "default": true
+    },
+    "artifact_extensions": {
+      "type": "string",
+      "title": "成果物として自動で拾う拡張子",
+      "description": ", で区切った拡張子の一覧",
+      "default": "md,pptx,docx,xlsx,pdf,html,ipynb"
+    }
+  }
+}
