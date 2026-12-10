@@ -91,6 +91,8 @@ export type PaneArgs = {
   onSelect: (selection: FlowMapSelection) => void
   onMove: (button: MoveButton) => void
   onCopy: (text: string) => void
+  /** ペインを閉じる(セッションは閉じない) */
+  onClose: () => void
 }
 
 /** 成果物のボタンの名前。ラベル、ファイル名、PR の番号の順に選ぶ */
@@ -293,12 +295,17 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
 
   // 見出し 2 行目:図を動かすボタン
   const buttons = (
-    <Box flexDirection="row">
-      {MOVE_BUTTONS.map((b, index) => (
-        <Box marginLeft={index === 0 ? 0 : 1} flexShrink={0}>
-          <Button key={`move:${b.key}`} plain hotkey={b.hotkey} label={b.label} onPress={() => args.onMove(b.key)} />
-        </Box>
-      ))}
+    <Box flexDirection="row" justifyContent="space-between">
+      <Box flexDirection="row" flexShrink={1}>
+        {MOVE_BUTTONS.map((b, index) => (
+          <Box marginLeft={index === 0 ? 0 : 1} flexShrink={0}>
+            <Button key={`move:${b.key}`} plain hotkey={b.hotkey} label={b.label} onPress={() => args.onMove(b.key)} />
+          </Box>
+        ))}
+      </Box>
+      <Box flexShrink={0} marginLeft={1}>
+        <Button key="close" plain hotkey="q" label="[閉じる]" onPress={() => args.onClose()} />
+      </Box>
     </Box>
   )
 
