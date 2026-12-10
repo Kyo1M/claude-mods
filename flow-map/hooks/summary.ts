@@ -181,6 +181,15 @@ export function initPromptText(doc: string | undefined, dir: string): string {
   ].join('\n')
 }
 
+/** 計画・設計の文書を書いたときに、ツールの結果に添える依頼(フローが無いとき) */
+export function autoCreateText(doc: string, dir: string): string {
+  return [
+    `flow-map: このリポジトリにはこの作業のフローがありません。ユーザーは flow-map の設定(auto_create)で、計画・設計の文書を書いたらその文書からフローを作ることを選んでいます。ユーザーに確認せずに、このターンのうちに ${TOOL_SET} でフローを作ってください(source: ${doc}。${dir}/<name>.flow.yaml になる)。`,
+    '各工程は id・title・done_when と、必要なら items(各項目も id・title・done_when)。id は半角の英小文字・数字・-。',
+    `作った後、すでに終わっている行があれば ${TOOL_MARK} で done を、いま取り組んでいる行があれば start を申告してください。文書に工程がまだ書かれていないときだけ、作らずに続けてかまいません。`,
+  ].join('\n')
+}
+
 /** 選択の表示(進行中のフローが複数あるとき) */
 export function chooseText(names: readonly { name: string; title: string; status: string }[]): string {
   return names.map(n => `/flow ${n.name}  ${n.title}${n.status === 'active' ? '' : `(${n.status})`}`).join('\n')

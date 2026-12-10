@@ -38,7 +38,7 @@ claude plugin install orca-split-editor@claude-mods --scope user
 
 | コマンド | すること |
 |---|---|
-| `/flow` | ペインを開く。接続していなければ、進行中のフローが 1 件ならそれに接続し、複数なら一覧を出す |
+| `/flow` | ペインを開く。接続していなければ、進行中のフローが 1 件ならそれに接続し、複数なら一覧を出す。フローが無ければ、会話から工程を整理してフローを作る |
 | `/flow <名前>` | そのフローに接続する(進行中のフローが複数あるとき、終了したフローを見るとき) |
 | `/flow init [文書]` | 文書からフローを作る |
 | `/flow off` | この会話の接続を外す(ファイルは変えない) |
@@ -52,6 +52,7 @@ claude plugin install orca-split-editor@claude-mods --scope user
 - fullscreen でない表示ではマウスが届かないので、`ctrl+x` に続けて `tab` でペインに入り、ボタンの左のキー(`n` で次の工程など)で操作します。`Esc` でプロンプトに戻ります
 
 - 成果物が自動で付くのは、そのセッションで Claude が最初に申告した後に、拡張子が一覧(`md,pptx,docx,xlsx,pdf,html,ipynb`)にある新しいファイルを作ったときと、`gh pr create` で PR を作ったときです。現在の行(開いている横道があればその横道)に付きます。現在の行が空なら、Claude にどの行の成果物か申告するよう頼みます。
+- 置き場のフォルダ(`docs/flows/`)があるリポジトリでは、フローに接続していないときに Claude が計画・設計の文書(`docs/superpowers/specs/` などの md や、名前に `plan`・`design`・`計画`・`設計` を含む md)を書くと、Claude がその文書からフローを作ります。使いたいリポジトリには `docs/flows/.gitkeep` を置いてください。フォルダが無いリポジトリでは自動では作りません。
 - フローのファイルの置き場は、作業ツリー(git worktree ならその worktree)のルートからの相対パスで決まります。worktree やブランチごとに、そのブランチの時点の内容が出ます。
 - mod はフローのファイルを書くだけで、コミットはしません。フローの更新は作業のコミットに含めて、早めに PR にします。別のブランチや worktree で開いたセッションには、取り込む前の古い内容が出るか、フローが見つかりません。2 つのブランチで別々に更新すると、取り込むときに `log` と `sessions` が衝突することがあります。
 - 設定は、ユーザーの settings の `pluginConfigs` に入ります(プロジェクトの settings は読まれません)。
@@ -60,6 +61,7 @@ claude plugin install orca-split-editor@claude-mods --scope user
 |---|---|---|
 | `flow_dir` | `docs/flows` | フローのファイルの置き場。カンマで区切ると複数の置き場を探し、新しいフローは最初の置き場に作る |
 | `auto_open_pane` | `true` | fullscreen 表示で、接続したときにペインを自動で開く |
+| `auto_create` | `true` | 置き場のフォルダがあるリポジトリで、フローに接続していないときに Claude が計画・設計の文書を書いたら、その文書からフローを作る |
 | `artifact_extensions` | `md,pptx,docx,xlsx,pdf,html,ipynb` | 自動で成果物として拾うファイルの拡張子 |
 
 ```sh

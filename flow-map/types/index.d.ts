@@ -91,6 +91,8 @@ declare module 'claude-code' {
       nudged: boolean
       /** このセッションで最初の申告があったか(自動検出を始めたか) */
       detecting: boolean
+      /** 計画・設計の文書を書いたときに、フローを作るよう Claude に頼んだか(1 セッションに 1 回) */
+      autoAsked: boolean
       /** 作業ツリーの新しいファイルの基準 */
       baseline: string[]
       /** このターンに Write で拾ったファイル */
