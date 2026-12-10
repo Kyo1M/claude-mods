@@ -8,11 +8,11 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { FlowMapFault, FlowMapLink, FlowMapMove, FlowMapSelection, FlowMapView } from '../types'
-import { addedPaths, fromWrite, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
+import { addedPaths, fromWrite, isPlanDoc, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
 import type { DetectOptions } from './detect'
 import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
 import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
-import { artifactAskText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
+import { artifactAskText, autoCreateText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
 import { currentTarget, graphHeight, graphModel, stepIndex } from './layout'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
 import type { MoveButton } from './view'
@@ -28,6 +28,7 @@ const stTurns = atom({ plugin: 'flow-map', key: 'turns' } as const, 0)
 const stMarkedTurn = atom({ plugin: 'flow-map', key: 'markedTurn' } as const, false)
 const stNudged = atom({ plugin: 'flow-map', key: 'nudged' } as const, false)
 const stDetecting = atom({ plugin: 'flow-map', key: 'detecting' } as const, false)
+const stAutoAsked = atom({ plugin: 'flow-map', key: 'autoAsked' } as const, false)
 const stBaseline = atom({ plugin: 'flow-map', key: 'baseline' } as const, [])
 const stPicked = atom({ plugin: 'flow-map', key: 'picked' } as const, [])
 const stWorking = atom({ plugin: 'flow-map', key: 'working' } as const, false)
@@ -115,7 +116,7 @@ let polledVersion: number | undefined
 let paneFile: string | undefined
 
 /** 設定。register で options から決める */
-const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true }
+const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true, autoCreate: true }
 
 // ------------------------------------------------------------ 小さな道具
 
@@ -627,6 +628,28 @@ async function afterWrite($: EngineInterface, written: unknown): Promise<void> {
   await attachFound($, [{ path: rel }])
 }
 
+/**
+ * フローが無いリポジトリで Claude が計画・設計の文書を書いたら、その文書からフローを作るよう頼む文を返す。
+ * 置き場のフォルダがあるリポジトリで、接続しておらず、/flow off していないときだけ。1 セッションに 1 回
+ */
+async function autoCreateAsk($: EngineInterface, path: unknown): Promise<string | undefined> {
+  if (!cfg.autoCreate || typeof path !== 'string') return undefined
+  if (await read($, stAutoAsked)) return undefined
+  const view = await read($, stView)
+  if (view.kind !== 'none') return undefined
+  if ((await read($, stLink))?.mode === 'off') return undefined
+  const root = (await read($, stRoot)) || (await workRoot($))
+  const real = (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath ?? path
+  const rel = relativeInRoot(real, root) ?? relativeInRoot(path, root)
+  if (rel === undefined || !isPlanDoc(rel)) return undefined
+  const dir = cfg.flowDirs[0] ?? 'docs/flows'
+  const folder = await $.fs.stat(abs(root, dir)).catch(() => undefined)
+  if (folder?.kind !== 'dir') return undefined
+  await update($, stAutoAsked, () => true)
+  await registerTools($)
+  return autoCreateText(rel, dir)
+}
+
 /** gh pr create の出力の PR の URL を、成果物として付ける */
 async function afterBash($: EngineInterface, command: string, output: string): Promise<void> {
   if (!(await isDetecting($))) return
@@ -667,10 +690,30 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
   return extra
 }
 
+/** フローを作る依頼を Claude に送る(/flow init と、フローが無いときの /flow) */
+async function startInit($: EngineInterface, doc: string | undefined, consent: string): Promise<{ text: string }> {
+  await setLink($, null)
+  await update($, stView, (): FlowMapView => ({ kind: 'init' }))
+  syncPoll($)
+  await update($, stDetecting, () => false)
+  await registerTools($)
+  // 待つと、このコマンドが握っているターンを待つことになるので、送るだけにする(返す前に送るのは同意の条件)
+  void $.prompt.submit({ text: initPromptText(doc, cfg.flowDirs[0] ?? 'docs/flows'), consent }).catch((error: unknown) => $.ui.toast(`flow init: ${String(error)}`))
+  return { text: doc ? 'フローを作る依頼を Claude に送りました。' : 'フローが無いので、会話から工程を整理してフローを作るよう Claude に頼みました。' }
+}
+
+/** 主の会話で計画・設計の文書を書いたとき、フローを作る依頼をツールの結果の後に添える */
+async function withAutoCreate<R extends { context?: readonly string[] }>($: EngineInterface, agentId: string | undefined, path: unknown, result: R): Promise<R> {
+  if (agentId !== undefined) return result
+  const ask = await autoCreateAsk($, path).catch(() => undefined)
+  return ask ? { ...result, context: [...(result.context ?? []), ask] } : result
+}
+
 export const register: Register = (on, options) => {
   cfg.flowDirs = parseFlowDirs(String(options.flow_dir ?? 'docs/flows'))
   cfg.extensions = parseExtensions(String(options.artifact_extensions ?? 'md,pptx,docx,xlsx,pdf,html,ipynb'))
   cfg.autoOpen = options.auto_open_pane !== false
+  cfg.autoCreate = options.auto_create !== false
 
   // ------------------------------------------------------------ 会話の開始と終わり
 
@@ -737,8 +780,15 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
     const result = await next(e)
-    if (result.deny === undefined && !result.isError) await afterWrite($, result.result).catch(() => undefined)
-    return result
+    if (result.deny !== undefined || result.isError) return result
+    await afterWrite($, result.result).catch(() => undefined)
+    return withAutoCreate($, e.agentId, e.file_path, result)
+  })
+
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
+    const result = await next(e)
+    if (result.deny !== undefined || result.isError) return result
+    return withAutoCreate($, e.agentId, e.file_path, result)
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -775,14 +825,7 @@ export const register: Register = (on, options) => {
     }
     if (args === 'init' || args.startsWith('init ')) {
       const doc = args.slice('init'.length).trim() || undefined
-      await setLink($, null)
-      await update($, stView, (): FlowMapView => ({ kind: 'init' }))
-      syncPoll($)
-      await update($, stDetecting, () => false)
-      await registerTools($)
-      // 待つと、このコマンドが握っているターンを待つことになるので、送るだけにする(返す前に送るのは同意の条件)
-      void $.prompt.submit({ text: initPromptText(doc, cfg.flowDirs[0] ?? 'docs/flows'), consent: `Typed /flow init${doc ? ` ${doc}` : ''}` }).catch((error: unknown) => $.ui.toast(`flow init: ${String(error)}`))
-      return { text: 'フローを作る依頼を Claude に送りました。' }
+      return startInit($, doc, `Typed /flow init${doc ? ` ${doc}` : ''}`)
     }
     if (args === '') {
       await update($, stFault, () => null)
@@ -798,7 +841,11 @@ export const register: Register = (on, options) => {
       const flows = found.filter(f => f.loaded.ok).map(f => ({ name: f.name, title: f.loaded.ok ? f.loaded.flow.title : '', status: f.loaded.ok ? f.loaded.flow.status : '' }))
       const onlyActive = found.filter(f => f.loaded.ok && f.loaded.flow.status === 'active')
       if (onlyActive.length === 1 && onlyActive[0]) return connectTo($, root, onlyActive[0].file)
-      if (flows.length === 0) return { text: view.kind === 'error' ? view.message : 'フローがありません。/flow init [文書] で作ります。' }
+      if (flows.length === 0) {
+        if (view.kind === 'error') return { text: view.message }
+        // フローが無いときは、/flow init と同じく、会話から工程を整理してフローを作るよう頼む
+        return startInit($, undefined, 'Typed /flow')
+      }
       return { text: `接続するフローを選びます。\n${chooseText(flows)}` }
     }
     if (!isValidName(args)) return { text: `フローの名前は半角の英小文字・数字・- です(${args})` }

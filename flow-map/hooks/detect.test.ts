@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addedPaths, fromWrite, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
+import { addedPaths, fromWrite, isPlanDoc, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
 
 const opts = { root: '/repo', flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,.PDF') }
 
@@ -55,4 +55,15 @@ test('相対パスは、ルートの下だけ', () => {
   expect(relativeInRoot('/repo/', '/repo')).toBeUndefined()
   expect(relativeInRoot('/repo/a/../../x.md', '/repo')).toBeUndefined()
   expect(relativeInRoot('/repo/a/b.md', '/repo/')).toBe('a/b.md')
+})
+
+test('計画・設計の文書は、specs・plans の下の md と、名前に plan・design・計画・設計 を含む md', () => {
+  expect(isPlanDoc('docs/superpowers/specs/2026-12-10-x.md')).toBe(true)
+  expect(isPlanDoc('docs/superpowers/plans/x.md')).toBe(true)
+  expect(isPlanDoc('analysis/turnover-design.md')).toBe(true)
+  expect(isPlanDoc('docs/Plan.MD')).toBe(true)
+  expect(isPlanDoc('docs/分析設計.md')).toBe(true)
+  expect(isPlanDoc('docs/計画書.md')).toBe(true)
+  expect(isPlanDoc('docs/notes.md')).toBe(false)
+  expect(isPlanDoc('docs/design.pptx')).toBe(false)
 })

@@ -40,6 +40,17 @@ export function relativeInRoot(path: string, root: string): string | undefined {
   return rel
 }
 
+/**
+ * 計画・設計の文書か。フローが無いときに、書いたらフローを作る合図にする
+ * (docs/superpowers/specs・plans の下の md、または名前に plan・design・計画・設計 を含む md)
+ */
+export function isPlanDoc(rel: string): boolean {
+  if (!rel.toLowerCase().endsWith('.md')) return false
+  if (rel.startsWith('docs/superpowers/specs/') || rel.startsWith('docs/superpowers/plans/')) return true
+  const name = rel.slice(rel.lastIndexOf('/') + 1).toLowerCase()
+  return /plan|design|計画|設計/.test(name)
+}
+
 export function isFlowFile(rel: string, flowDirs: readonly string[]): boolean {
   return rel.endsWith('.flow.yaml') && flowDirs.some(dir => rel.startsWith(`${dir}/`))
 }

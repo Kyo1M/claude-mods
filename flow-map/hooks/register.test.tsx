@@ -139,6 +139,10 @@ function world(on: On) {
     put(path, String((e as { content?: unknown }).content ?? ''))
     return { result: { type: isNew ? 'create' : 'update', filePath: path } } as never
   })
+  on('tool.call', { tool: 'Edit' }, (_, e) => {
+    const path = String((e as { file_path?: unknown }).file_path)
+    return { result: { filePath: path, oldString: '', newString: '', originalFile: files.get(path)?.text ?? '', structuredPatch: [], userModified: false, replaceAll: false } } as never
+  })
   on('prompt.submit', (_, e) => {
     state.submitted.push({ text: e.text, context: e.context })
     return { text: e.text, context: e.context }
@@ -1005,4 +1009,68 @@ test('読めない状態の間は、接続先のファイルが変わったと�
   const before = w.state.messageReads
   await w.clock.advance(9000)
   expect(w.state.messageReads).toBe(before)
+})
+
+// ---------------------------------------------------------------- フローの自動の作成
+
+const SPEC = `${ROOT}/docs/superpowers/specs/2026-12-10-report-design.md`
+const contextOf = (result: unknown) => ((result as { context?: readonly string[] }).context ?? []).join('\n')
+const writeDoc = ($: $, path: string, agentId?: string) => $.tool.call({ tool: 'Write', file_path: path, content: '# 設計', ...(agentId ? { agentId } : {}) } as never)
+
+describe('フローの自動の作成', () => {
+  test('置き場のフォルダがあり、フローが無いときに設計の文書を書くと、その文書からフローを作るよう頼む(1 セッションに 1 回)', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/.gitkeep`, '')
+    await start($, w)
+    const first = contextOf(await writeDoc($, SPEC))
+    expect(first).toContain('flow-map: このリポジトリにはこの作業のフローがありません')
+    expect(first).toContain('docs/superpowers/specs/2026-12-10-report-design.md')
+    expect(contextOf(await writeDoc($, `${ROOT}/docs/plan.md`))).toBe('')
+    // 頼んだ後は、フローを作るツールが使える
+    expect(resultText(await set($, { name: 'report', title: 'レポート', source: 'docs/superpowers/specs/2026-12-10-report-design.md', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/report.flow.yaml を作り')
+  })
+
+  test('Edit で計画の文書を直したときも頼む', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/.gitkeep`, '')
+    w.put(`${ROOT}/docs/計画.md`, '# 計画')
+    await start($, w)
+    const result = await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/docs/計画.md`, old_string: '計画', new_string: '計画 v2' } as never)
+    expect(contextOf(result)).toContain('flow-map: このリポジトリにはこの作業のフローがありません')
+  })
+
+  test('置き場のフォルダが無い・計画の文書でない・サブエージェントが書いた・接続している・/flow off の後では頼まない', async ($, on) => {
+    const w = world(on)
+    await start($, w)
+    expect(contextOf(await writeDoc($, SPEC))).toBe('')
+    w.put(`${DIR}/.gitkeep`, '')
+    expect(contextOf(await writeDoc($, `${ROOT}/notes/memo.md`))).toBe('')
+    expect(contextOf(await writeDoc($, SPEC, 'agent-1'))).toBe('')
+    await $.command.run({ command: 'flow', args: 'off' } as never)
+    expect(contextOf(await writeDoc($, SPEC))).toBe('')
+  })
+
+  test('接続しているときは頼まない', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    expect(contextOf(await writeDoc($, SPEC))).toBe('')
+  })
+
+  test('設定 auto_create が false なら頼まない', { options: { auto_create: false } }, async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/.gitkeep`, '')
+    await start($, w)
+    expect(contextOf(await writeDoc($, SPEC))).toBe('')
+  })
+
+  test('/flow でフローが見つからないときは、会話から工程を整理してフローを作るよう頼む', async ($, on) => {
+    const w = world(on)
+    await start($, w)
+    const out = await $.command.run({ command: 'flow', args: '' } as never)
+    expect(JSON.stringify(out)).toContain('フローを作るよう Claude に頼みました')
+    const ui = await $.ui.mount(band())
+    expect((await ui.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
+    await ui.unmount()
+  })
 })

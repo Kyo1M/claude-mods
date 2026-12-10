@@ -1,6 +1,6 @@
 {
   "name": "flow-map",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "長い作業のフローと現在地を、セッションをまたいでプロンプトの上とペインに出す",
   "author": {
     "name": "Kyo1M"
@@ -18,6 +18,12 @@
       "type": "boolean",
       "title": "ペインを自動で開く",
       "description": "フローに接続したとき、fullscreen の表示ならペインを自動で開く",
+      "default": true
+    },
+    "auto_create": {
+      "type": "boolean",
+      "title": "フローを自動で作る",
+      "description": "フローの置き場のフォルダがあるリポジトリで、フローに接続していないときに Claude が計画・設計の文書を書いたら、その文書からフローを作るよう頼む",
       "default": true
     },
     "artifact_extensions": {
