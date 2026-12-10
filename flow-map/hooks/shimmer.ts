@@ -104,7 +104,7 @@ export function mix(a: string, b: string, t: number): string {
   const pa = parseHex(a)
   const pb = parseHex(b)
   const clamp = Math.min(1, Math.max(0, t))
-  const out = pa.map((v, i) => Math.round(v + (pb[i] - v) * clamp))
+  const out = pa.map((v, i) => Math.round(v + ((pb[i] ?? v) - v) * clamp))
   return `#${out.map(v => v.toString(16).padStart(2, '0')).join('')}`
 }
 

@@ -26,7 +26,7 @@ test('コマが進むと明るい帯の位置が右へ移り、1 周で先頭に
   const text = 'abcdefghijklmnopqrst'
   const positions = [4, 6, 8, 10].map(frame => brightest(text, frame))
   expect(positions).toEqual([...positions].sort((a, b) => a - b))
-  expect(positions[0]).toBeLessThan(positions[3])
+  expect(positions[0] ?? 0).toBeLessThan(positions[3] ?? 0)
   expect(brightest(text, 5)).toBe(brightest(text, 5 + 16))
   expect(bandCenter(0, 20, 3, 16)).toBe(-3)
   expect(bandCenter(16, 20, 3, 16)).toBe(-3)

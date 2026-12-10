@@ -8,65 +8,42 @@
 import { parseYaml, stringifyYaml } from './yaml'
 import type { YamlMap, YamlValue } from './yaml'
 
-export const ROW_STATUSES = ['todo', 'doing', 'done', 'skipped'] as const
-export const FLOW_STATUSES = ['active', 'done', 'closed'] as const
-export const DETOUR_KINDS = ['data', 'question', 'design', 'review', 'other'] as const
-export const DETOUR_STATUSES = ['open', 'closed'] as const
-export const MARK_EVENTS = ['start', 'done', 'skip', 'reopen', 'detour_open', 'detour_close', 'artifact_add', 'artifact_remove'] as const
-export const LOG_EVENTS = [...MARK_EVENTS, 'init', 'add', 'edit', 'status', 'artifact', 'skill', 'session'] as const
+import type {
+  FlowMapArtifact,
+  FlowMapDetour,
+  FlowMapDetourKind,
+  FlowMapDetourStatus,
+  FlowMapFlow,
+  FlowMapFlowStatus,
+  FlowMapItem,
+  FlowMapLogEntry,
+  FlowMapLogEvent,
+  FlowMapMarkEvent,
+  FlowMapRowStatus,
+  FlowMapSessionEntry,
+  FlowMapStep,
+} from '../types'
 
-export type RowStatus = (typeof ROW_STATUSES)[number]
-export type FlowStatus = (typeof FLOW_STATUSES)[number]
-export type DetourKind = (typeof DETOUR_KINDS)[number]
-export type DetourStatus = (typeof DETOUR_STATUSES)[number]
-export type MarkEvent = (typeof MARK_EVENTS)[number]
-export type LogEvent = (typeof LOG_EVENTS)[number]
+export type RowStatus = FlowMapRowStatus
+export type FlowStatus = FlowMapFlowStatus
+export type DetourKind = FlowMapDetourKind
+export type DetourStatus = FlowMapDetourStatus
+export type MarkEvent = FlowMapMarkEvent
+export type LogEvent = FlowMapLogEvent
+export type Artifact = FlowMapArtifact
+export type Detour = FlowMapDetour
+export type Item = FlowMapItem
+export type Step = FlowMapStep
+export type SessionEntry = FlowMapSessionEntry
+export type LogEntry = FlowMapLogEntry
+export type Flow = FlowMapFlow
 
-export type Artifact = { path?: string; url?: string; label?: string; auto?: boolean }
-
-export type Detour = {
-  id: string
-  title: string
-  kind: DetourKind
-  status: DetourStatus
-  result: string
-  artifacts: Artifact[]
-}
-
-export type Item = {
-  id: string
-  title: string
-  status: RowStatus
-  done_when: string
-  done_note: string
-  artifacts: Artifact[]
-  detours: Detour[]
-}
-
-export type Step = Item & { items: Item[] }
-
-export type SessionEntry = { id: string; started: string }
-
-export type LogEntry = {
-  at: string
-  session: string
-  event: LogEvent
-  target: string
-  title: string
-  note: string
-}
-
-export type Flow = {
-  version: 1
-  title: string
-  source: string
-  status: FlowStatus
-  current: string
-  updated: string
-  steps: Step[]
-  sessions: SessionEntry[]
-  log: LogEntry[]
-}
+export const ROW_STATUSES: readonly RowStatus[] = ['todo', 'doing', 'done', 'skipped']
+export const FLOW_STATUSES: readonly FlowStatus[] = ['active', 'done', 'closed']
+export const DETOUR_KINDS: readonly DetourKind[] = ['data', 'question', 'design', 'review', 'other']
+export const DETOUR_STATUSES: readonly DetourStatus[] = ['open', 'closed']
+export const MARK_EVENTS: readonly MarkEvent[] = ['start', 'done', 'skip', 'reopen', 'detour_open', 'detour_close', 'artifact_add', 'artifact_remove']
+export const LOG_EVENTS: readonly LogEvent[] = [...MARK_EVENTS, 'init', 'add', 'edit', 'status', 'artifact', 'skill', 'session']
 
 /** 更新に使う、いまの日時(時間帯つき)と、セッションの ID の先頭 8 桁 */
 export type Context = { now: string; session: string }

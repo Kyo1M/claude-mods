@@ -45,10 +45,10 @@ export function parseYaml(source: string): YamlParsed | YamlFailed {
   if (lines.length === 0) return { ok: true, value: {}, lines: map }
   try {
     const reader = new Reader(lines, map)
-    const value = reader.block(0, lines[0].indent)
+    const value = reader.block(0, lines[0]?.indent ?? 0)
     if (reader.pos < lines.length) {
       const rest = lines[reader.pos]
-      throw new YamlError(rest.no, '字下げがそろっていません')
+      throw new YamlError(rest?.no ?? 0, '字下げがそろっていません')
     }
     return { ok: true, value, lines: map }
   } catch (err) {
@@ -114,7 +114,7 @@ class Reader {
     while (line && line.indent === indent && (isHead || !isListItem(line.text))) {
       const match = KEY.exec(line.text)
       if (!match) throw new YamlError(line.no, unsupported(line.text) ?? '「キー: 値」の形ではありません')
-      const key = match[1]
+      const key = match[1] ?? ''
       if (Object.prototype.hasOwnProperty.call(out, key)) throw new YamlError(line.no, `キー ${key} が重複しています`)
       const rest = match[2]?.trim() ?? ''
       this.pos += 1

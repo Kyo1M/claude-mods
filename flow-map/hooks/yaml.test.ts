@@ -52,7 +52,7 @@ test('マップとリストが始まる行を返す', () => {
   const parsed = parseYaml(lines('title: "a"', 'steps:', '  - id: "s1"', '  - id: "s2"'))
   if (!parsed.ok) throw new Error(parsed.reason)
   const steps = (parsed.value as YamlMap).steps as YamlMap[]
-  expect(parsed.lines.get(steps[1])).toBe(4)
+  expect(parsed.lines.get(steps[1] ?? {})).toBe(4)
 })
 
 test('扱わない書式は、行番号つきの失敗にする', () => {

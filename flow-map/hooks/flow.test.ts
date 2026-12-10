@@ -265,7 +265,7 @@ describe('flow_set の更新', () => {
     let flow = ok(applySet(made(), { steps: [{ id: 'review', title: 'レビュー', after: 'notebook' }, { id: 'share', title: '共有' }] }, ctx))
     expect(flow.steps.map(s => s.id)).toEqual(['design', 'notebook', 'review', 'report', 'share'])
     flow = ok(applySet(flow, { steps: [{ id: 'notebook', items: [{ id: 'q2', title: '部署別', after: 'q1' }, { id: 'q9', title: '最後' }] }] }, ctx))
-    expect(flow.steps[1].items.map(i => i.id)).toEqual(['q1', 'q2', 'q4', 'q9'])
+    expect(flow.steps[1]?.items.map(i => i.id)).toEqual(['q1', 'q2', 'q4', 'q9'])
     expect(flow.log.filter(e => e.event === 'add').map(e => e.target)).toEqual(['review', 'share', 'q2', 'q9'])
     expect(no(applySet(flow, { steps: [{ id: 'x', title: 'x', after: 'nope' }] }, ctx))).toMatch(/after/)
   })
@@ -318,7 +318,7 @@ describe('読み書きと検査', () => {
     if (!dupRead.ok) {
       expect(dupRead.reason).toMatch(/q1 が重複/)
       const second = dup.split('\n').map((l, i) => [l, i + 1] as const).filter(([l]) => l.includes('id: "q1"'))[1]
-      expect(dupRead.line).toBe(second[1])
+      expect(dupRead.line).toBe(second?.[1])
     }
     const current = readFlow(base.replace('current: ""', 'current: "nope"'))
     expect(!current.ok && current.reason).toMatch(/current/)
