@@ -441,6 +441,9 @@ claude-mods/
 | 設定の持ち方 | `pluginConfigs` はユーザーの settings だけから読まれ、プロジェクトの settings は読まれない | `flow_dir` に複数の置き場を書けるようにする |
 | `/clear` と再開の後 | `session.end` の中ではセッションの ID が前のまま。`/clear` の後は `$.state` が空になり、最初のターンで `prompt.context` が呼び直される。再開の後は `lasts` の値が `session.end` の後に戻る | `session.end` から 500ms 後に接続の処理を行う |
 | リポジトリのルート | worktree では `$.session.repo()` の `root` がメインのチェックアウトを指す | 置き場の基準を `$.vcs.detect` の `root` にする |
+| コマンドからの依頼の送信 | `command.run` のフックの中で `$.prompt.submit` の完了を待つと、コマンドが握っているターンを待つことになり、本体に止められる | `/flow init` では送るだけにして待たない |
+| ペインの行の幅 | 横並びの行で線・印・矢印まで縮むと、折り返して行が崩れる | 線・印・矢印・ボタンは縮めず、題と結果だけを幅に合わせて切る |
+| 新しいフォルダへの書き込み | `$.fs.write` は無いフォルダを作って書く | `docs/flows` が無いリポジトリでも `/flow init` で作れる |
 
 ## 分かっている制約
 

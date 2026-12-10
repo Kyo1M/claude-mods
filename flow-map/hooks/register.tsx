@@ -552,7 +552,8 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
-      // フックの中ではセッションの ID が前のままで、再開の後の値はこの後に戻るので、少し待ってから接続する
+      // フックの中ではセッションの ID が前のままで、再開の後の値はこの後に戻るので、少し待ってから接続する。
+      // /clear の後は保存した接続先が残らないので、新しい会話として探し直す(設計書の接続の手順)
       $.clock.after(500, () => {
         void connect($).catch(() => undefined)
       })

@@ -102,15 +102,19 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
   const here = position(flow)
   const glowId = here.detour?.id ?? here.row?.id
   const lines: RenderElement[] = []
+  // 線・印・矢印・ボタンは縮めず、題と結果だけを幅に合わせて切る(縮めると折り返して行が崩れる)
+  const fix = (node: RenderElement) => <Box flexShrink={0}>{node}</Box>
+  const fit = (node: RenderElement, shrink = 1) => <Box flexShrink={shrink}>{node}</Box>
 
   const artifacts = (ownerId: string, list: Artifact[]) =>
     list.map((artifact, index) => (
-      <Box marginLeft={1}>
+      <Box marginLeft={1} flexShrink={0}>
         <Button key={`art:${ownerId}:${index}`} plain dimColor={artifact.auto === true} label={artifactLabel(artifact)} onPress={() => args.onOpen(artifact)} />
       </Box>
     ))
 
   const title = (id: string, text: string, color: string, bold: boolean, isDetour: boolean) =>
+    fit(
     id === glowId ? (
       <Client
         key={`glow:${id}`}
@@ -121,6 +125,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       <Text color={color} bold={bold} wrap="truncate-end">
         {text}
       </Text>
+    ),
     )
 
   const startedBy = (detour: Detour) => {
@@ -135,11 +140,15 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       return (
         <Box flexDirection="row">
           {rail}
-          <Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}╰─↳ `}</Text>
+          {fix(<Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}╰─↳ `}</Text>)}
           {title(detour.id, detour.title, isOpen ? COLOR.amber : COLOR.gray, false, true)}
-          <Text color={isOpen ? COLOR.amber : COLOR.gray} wrap="truncate-end">
-            {isOpen ? `(${meta})` : detour.result ? ` → ${detour.result}` : ''}
-          </Text>
+          {fit(
+            <Text color={isOpen ? COLOR.amber : COLOR.gray} wrap="truncate-end">
+              {isOpen ? `(${meta})` : detour.result ? ` → ${detour.result}` : ''}
+            </Text>,
+            // 題より結果を先に縮める
+            8,
+          )}
           {artifacts(detour.id, detour.artifacts)}
         </Box>
       )
@@ -170,9 +179,9 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
     const count = step.items.length > 0 && step.status === 'doing' ? itemCount(step) : undefined
     lines.push(
       <Box flexDirection="row">
-        <Text color={color}>{`${MARK[step.status]} `}</Text>
+        {fix(<Text color={color}>{`${MARK[step.status]} `}</Text>)}
         {title(step.id, step.title, color, step.status === 'doing', false)}
-        {count ? <Text color={COLOR.gray}>{`  ${count.done}/${count.total}`}</Text> : null}
+        {count ? fix(<Text color={COLOR.gray}>{`  ${count.done}/${count.total}`}</Text>) : null}
         {artifacts(step.id, step.artifacts)}
       </Box>,
     )
@@ -182,12 +191,12 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
 
     for (const item of step.items) {
       const solid = item.status === 'done' || item.status === 'doing'
-      const rail = <Text color={solid ? STATUS_COLOR[item.status] : COLOR.gray}>{solid ? ' ┃ ' : ' ╎ '}</Text>
+      const rail = fix(<Text color={solid ? STATUS_COLOR[item.status] : COLOR.gray}>{solid ? ' ┃ ' : ' ╎ '}</Text>)
       const itemColor = STATUS_COLOR[item.status]
       lines.push(
         <Box flexDirection="row">
           {rail}
-          <Text color={itemColor}>{`${MARK[item.status]} `}</Text>
+          {fix(<Text color={itemColor}>{`${MARK[item.status]} `}</Text>)}
           {title(item.id, item.title, itemColor, item.id === flow.current, false)}
           {artifacts(item.id, item.artifacts)}
         </Box>,
@@ -204,10 +213,12 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" justifyContent="space-between">
-        <Text bold wrap="truncate-end">
-          {flow.title}
-        </Text>
-        <Text color={COLOR.gray}>{`最後の更新 ${shortTime(flow.updated)}`}</Text>
+        {fit(
+          <Text bold wrap="truncate-end">
+            {flow.title}
+          </Text>,
+        )}
+        {fix(<Text color={COLOR.gray}>{` 最後の更新 ${shortTime(flow.updated)}`}</Text>)}
       </Box>
       {lines}
       {log.length > 0 ? <Text> </Text> : null}
