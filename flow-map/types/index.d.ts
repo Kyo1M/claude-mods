@@ -67,11 +67,16 @@ export type FlowMapView =
 export type FlowMapSelection = { kind: 'none' } | { kind: 'box'; id: string } | { kind: 'session'; id: string } | { kind: 'sessions' }
 
 /** ペインの図を動かす指示。図の部品は seq が変わったときだけ動かす */
-export type FlowMapMove =
-  | { seq: number; kind: 'current' }
-  | { seq: number; kind: 'step'; step: string }
-  | { seq: number; kind: 'scroll'; rows: number }
-  | { seq: number; kind: 'pan'; columns: number }
+/**
+ * 図を動かす指示。panned はホイールで横に動かした桁数の累計で、どの指示にも引き継ぐ
+ * (部品が描き直す前に目盛りが続いても、前に描いたときとの差を動かせば取りこぼさない)
+ */
+export type FlowMapMove = { seq: number; panned?: number } & (
+  | { kind: 'current' }
+  | { kind: 'step'; step: string }
+  | { kind: 'scroll'; rows: number }
+  | { kind: 'pan'; columns: number }
+)
 
 export type FlowMapFault = { reason: string; updated: string }
 

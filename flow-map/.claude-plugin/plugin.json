@@ -1,6 +1,6 @@
 {
   "name": "flow-map",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "長い作業のフローと現在地を、セッションをまたいでプロンプトの上とペインに出す",
   "author": {
     "name": "Kyo1M"
