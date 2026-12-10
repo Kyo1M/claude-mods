@@ -8,6 +8,7 @@ Claude Code の mod(画面や動きを変える hooks プラグイン)と、作�
 |---|---|---|
 | [orca-split-editor](orca-split-editor/) | Ctrl+G か `/edit` で Orca のペインを上下に分割し、下側のエディタでプロンプトを書く。保存して閉じると書いた文がプロンプト欄に入る。`[Pasted text #N]` に折りたたまれた最後の貼り付けは、クリップボードと行数が合えば戻して開く | Orca 上の Claude Code、`$VISUAL` か `$EDITOR` |
 | [copy-block](copy-block/) | 返答の中の貼り付け用ブロック(引き継ぎ文・Slack の文面など)の右上にコピーアイコン `⧉` を出す。クリックするとブロックの中身がクリップボードに入る。対象は、行頭から始まる閉じたブロックのうち、言語指定が無いか `markdown`・`md`・`text`・`txt` のもの(箇条書きの中のブロックとコードのブロックには出さない) | ターミナルの fullscreen 表示(アイコンのクリックに使う) |
+| [flow-map](flow-map/) | 分析などの長い作業の流れ(工程と項目)と現在地を、プロンプトの上の 1 行とペインに出す。記録はリポジトリの `docs/flows/<名前>.flow.yaml` に残るので、別のセッションや `/clear` の後も同じ現在地から続けられる。Claude が行を始める・終える・横道に外れるたびに申告し、作業中に作ったファイルと PR は成果物として自動で付く。ペインのボタンで成果物を開ける | ターミナル(ペインの自動表示は fullscreen 表示のとき) |
 | [gemini](gemini/) | Gemini API(`gemini-4-neon`・`gemini-4-carbon`・`gemini-4-hydrogen`)を、仕上げのレビュー(`gemini:gemini-reviewer`)と設計の相談(`gemini:gemini-consult`)に呼ぶ。材料のファイルを行番号付きでまとめて送り、結果をファイルに書き、1 回ごとのトークン数と概算金額を記録する。`--compare` で Neon と Carbon を同じ材料で比べる | macOS のキーチェーンに入れた Gemini API の有料キー、Python 3 |
 
 ## 入れ方
@@ -30,6 +31,32 @@ claude plugin install orca-split-editor@claude-mods --scope user
 ほかの mod を入れるとき・更新するときは、この節のコマンドの `orca-split-editor` を mod の名前(`copy-block` など)に置き換えます。
 
 更新は `claude plugin marketplace update claude-mods` → `claude plugin update orca-split-editor@claude-mods` → Claude Code で `/reload-plugins` です。
+
+### flow-map の使い方
+
+計画の文書があるリポジトリで、Claude Code のプロンプト欄に `/flow init docs/plan.md` のように入力すると、Claude が文書からフローを作り、`docs/flows/<名前>.flow.yaml` に保存します。そのあとは、Claude が作業の区切りでフローを更新し、プロンプトの上の 1 行とペインに現在地が出ます。
+
+| コマンド | すること |
+|---|---|
+| `/flow` | ペインを開く。接続していなければ、進行中のフローが 1 件ならそれに接続し、複数なら一覧を出す |
+| `/flow <名前>` | そのフローに接続する(進行中のフローが複数あるとき、終了したフローを見るとき) |
+| `/flow init [文書]` | 文書からフローを作る |
+| `/flow off` | この会話の接続を外す(ファイルは変えない) |
+
+- 成果物が自動で付くのは、そのセッションで Claude が最初に申告した後に、拡張子が一覧(`md,pptx,docx,xlsx,pdf,html,ipynb`)にある新しいファイルを作ったときと、`gh pr create` で PR を作ったときです。現在の行(開いている横道があればその横道)に付きます。現在の行が空なら、Claude にどの行の成果物か申告するよう頼みます。
+- フローのファイルの置き場は、作業ツリー(git worktree ならその worktree)のルートからの相対パスで決まります。worktree やブランチごとに、そのブランチの時点の内容が出ます。
+- mod はフローのファイルを書くだけで、コミットはしません。フローの更新は作業のコミットに含めて、早めに PR にします。別のブランチや worktree で開いたセッションには、取り込む前の古い内容が出るか、フローが見つかりません。2 つのブランチで別々に更新すると、取り込むときに `log` と `sessions` が衝突することがあります。
+- 設定は、ユーザーの settings の `pluginConfigs` に入ります(プロジェクトの settings は読まれません)。
+
+| 設定 | 既定の値 | 意味 |
+|---|---|---|
+| `flow_dir` | `docs/flows` | フローのファイルの置き場。カンマで区切ると複数の置き場を探し、新しいフローは最初の置き場に作る |
+| `auto_open_pane` | `true` | fullscreen 表示で、接続したときにペインを自動で開く |
+| `artifact_extensions` | `md,pptx,docx,xlsx,pdf,html,ipynb` | 自動で成果物として拾うファイルの拡張子 |
+
+```sh
+echo '{"flow_dir":"docs/flows,analysis/flows"}' | claude plugin configure flow-map@claude-mods --values-stdin
+```
 
 ### gemini のキーの登録と使い方
 

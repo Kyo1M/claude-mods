@@ -2,3 +2,4 @@
 orca-split-editor/tsconfig.json
 copy-block/tsconfig.json
 __pycache__/
+flow-map/tsconfig.json
