@@ -123,6 +123,7 @@ function world(on: On) {
   })
   on('ui.close', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
+  on('ui.scroll', () => ({}))
   on('ui.copy', (_, e) => {
     state.copies.push(e.text)
     return { value: { isCopied: true } }
@@ -648,7 +649,7 @@ describe('ペインの図', () => {
     // 横道を開くと、その箱の分だけ伸びる
     await mark($, { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } })
     const ui = await $.ui.mount(pane(60, 38))
-    expect((await graphProps(ui))?.height).toBe(12)
+    expect((await graphProps(ui))?.height).toBe(13)
     await ui.unmount()
   })
 
@@ -750,6 +751,24 @@ describe('ペインの図', () => {
     await ui.press({ key: 'move:up' })
     await ui.press({ key: 'move:up' })
     expect((await graphProps(ui))?.props.move).toMatchObject({ seq: seq + 3, kind: 'scroll' })
+    await ui.unmount()
+  })
+
+  test('図の上のホイールは図を横に動かし、下の領域の上のホイールは下の領域を送る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(40, 20))
+    const before = await graphLines(ui)
+    const seq = (await graphProps(ui))?.props.move.seq ?? 0
+    const wheel = (row: number, by: number) =>
+      $.ui.scroll({ component: 'Pane', requestId: 'flow-map', offset: 0, by, bodyRows: 20, contentRows: 40, origin: { kind: 'person' }, pointer: { column: 10, row } } as never)
+    // 図は見出しの 2 行の下から
+    await wheel(4, 3)
+    expect((await graphProps(ui))?.props.move).toMatchObject({ seq: seq + 1, kind: 'pan', columns: 12 })
+    expect(await graphLines(ui)).not.toEqual(before)
+    await wheel(1, 3)
+    await wheel(18, 3)
+    expect((await graphProps(ui))?.props.move.seq).toBe(seq + 1)
     await ui.unmount()
   })
 

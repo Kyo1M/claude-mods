@@ -57,6 +57,7 @@ function applyMove(props: GraphProps, layout: Layout, pan: Pan): Pan {
   const move = props.move
   if (move.kind === 'current') return panToCurrent(props.model, layout, columns, rows)
   if (move.kind === 'step') return panToStep(props.model, layout, move.step, columns, rows)
+  if (move.kind === 'pan') return clampPan(layout, { x: pan.x + move.columns, y: pan.y }, columns, rows)
   return clampPan(layout, { x: pan.x, y: pan.y + move.rows }, columns, rows)
 }
 
