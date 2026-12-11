@@ -893,7 +893,7 @@ export const register: Register = (on, options) => {
   // 図の部品から:押した箱と、ドラッグを終えたときの注目の工程
   on('ui.message', { requestId: PANE }, async ($, e, next) => {
     if (e.element !== 'graph') return next(e)
-    const data = (e.data ?? {}) as { type?: unknown; id?: unknown; step?: unknown }
+    const data = (e.data ?? {}) as { type?: unknown; id?: unknown; step?: unknown; by?: unknown }
     if (data.type === 'select') {
       const id = typeof data.id === 'string' ? data.id : null
       await update($, stSelected, (): FlowMapSelection => (id ? { kind: 'box', id } : { kind: 'none' }))
@@ -902,7 +902,8 @@ export const register: Register = (on, options) => {
       await update($, stFocus, () => step)
     }
     const view = await read($, stView)
-    if (view.kind === 'connected') focusPane($, view.flow.title)
+    // 図の部品は、描き始めたときと現在地が変わったときにも注目の工程を送るので、ヒトの操作のときだけキーを渡す
+    if (data.by === 'person' && view.kind === 'connected') focusPane($, view.flow.title)
     return {}
   })
 
