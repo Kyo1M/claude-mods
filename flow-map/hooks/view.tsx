@@ -93,6 +93,7 @@ export type PaneArgs = {
   onCopy: (text: string) => void
   /** ペインを閉じる(セッションは閉じない) */
   onClose: () => void
+  onWeb: () => void
 }
 
 /** 成果物のボタンの名前。ラベル、ファイル名、PR の番号の順に選ぶ */
@@ -303,8 +304,11 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
           </Box>
         ))}
       </Box>
-      <Box flexShrink={0} marginLeft={1}>
-        <Button key="close" plain hotkey="q" label="[閉じる]" onPress={() => args.onClose()} />
+      <Box flexDirection="row" flexShrink={0} marginLeft={1}>
+        <Button key="web" plain hotkey="o" label="[全体図]" onPress={() => args.onWeb()} />
+        <Box marginLeft={1}>
+          <Button key="close" plain hotkey="q" label="[閉じる]" onPress={() => args.onClose()} />
+        </Box>
       </Box>
     </Box>
   )

@@ -56,7 +56,7 @@ export const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 
 /** ファイル名の `<名前>` に使えるか */
 export function isValidName(name: string): boolean {
-  return ID_PATTERN.test(name) && name.length <= 64 && name !== 'init' && name !== 'off'
+  return ID_PATTERN.test(name) && name.length <= 64 && name !== 'init' && name !== 'off' && name !== 'web'
 }
 
 // ---------------------------------------------------------------- 読み書き
