@@ -3,6 +3,7 @@ import type { Mounted, MountTarget, TestBody } from 'claude-code/testing'
 
 import { applyMark, createFlow, readFlow, writeFlow } from './flow'
 import type { Flow } from './flow'
+import { FRAME_VERSION, homeBase, pageDir, parseData } from './page'
 import { drawPane } from './view'
 
 type On = Parameters<TestBody>[1]
@@ -58,6 +59,14 @@ function world(on: On) {
     readGate: undefined as Promise<void> | undefined,
     /** ifVersion 付きの書き込みの回数(外れた回を含む) */
     writes: 0,
+    /** $.env.get("HOME") の答え */
+    home: '/home/me' as string | undefined,
+    /** この前置きのパスへの書き込みを失敗させる */
+    failWriteUnder: undefined as string | undefined,
+    failWriteError: 'EACCES',
+    /** 開くコマンド(open)の終了コード */
+    openExit: 0,
+    toasts: [] as string[],
     /** git ls-files が新しいフォルダの中に並べるファイル */
     untrackedIn: {} as Record<string, string[]>,
   }
@@ -76,7 +85,8 @@ function world(on: On) {
   on('vcs.detect', () => ({ vcs: 'git', root: ROOT, mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null }))
   on('vcs.status', () => ({ changes: state.changes, unpublished: 0 }))
   on('fs.stat', (_, e) => {
-    state.stats += 1
+    // 数えるのはリポジトリの中だけ(全体図のページの確認は数えない)
+    if (e.path.startsWith(ROOT)) state.stats += 1
     const file = files.get(e.path)
     if (file) return { value: { kind: 'file', size: file.text.length, mtimeMs: 0, isLink: false, ...(state.noVersion ? {} : { version: file.version }), realPath: e.path } }
     if ([...files.keys()].some(p => p.startsWith(`${e.path}/`))) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
@@ -103,7 +113,10 @@ function world(on: On) {
     }
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
   })
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? state.home : undefined }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/plugin-data' } }))
   on('fs.write', (_, e) => {
+    if (state.failWriteUnder && e.path.startsWith(state.failWriteUnder)) throw new Error(`${state.failWriteError} ${e.path}`)
     const file = files.get(e.path)
     if (e.ifVersion !== undefined) {
       state.writes += 1
@@ -129,7 +142,10 @@ function world(on: On) {
     state.closed += 1
     return { value: undefined }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    if (e.text) state.toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.scroll', () => ({}))
   on('ui.copy', (_, e) => {
     state.copies.push(e.text)
@@ -139,7 +155,8 @@ function world(on: On) {
     state.ran.push([...e.argv])
     const dir = e.argv[0] === 'git' ? e.argv[e.argv.length - 1] : undefined
     const stdout = dir ? (state.untrackedIn[dir] ?? []).map(f => `${f}\0`).join('') : ''
-    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
+    const exitCode = e.argv[0] === 'open' ? state.openExit : 0
+    return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
   })
   on('tool.call', { tool: 'Write' }, (_, e) => {
     const path = String((e as { file_path?: unknown }).file_path)
@@ -909,6 +926,7 @@ describe('ペインの図', () => {
         onMove: noop,
         onCopy: noop,
         onClose: noop,
+        onWeb: noop,
       })
     })
     const ui = await $.ui.mount({ ...pane(40, 20), requestId: 'fault-test' })
@@ -1145,5 +1163,291 @@ describe('フローの自動の作成', () => {
     const ui = await $.ui.mount(band())
     expect((await ui.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
     await ui.unmount()
+  })
+})
+
+/** 全体図のページの場所 */
+const PAGE = pageDir(homeBase('/home/me'), ROOT, 'docs/flows/attrition.flow.yaml')
+const pageData = (w: World, dir = PAGE) => {
+  const file = w.files.get(`${dir}/flow.data.js`)
+  return file ? parseData(file.text) : undefined
+}
+const web = ($: $) => $.command.run({ command: 'flow', args: 'web' } as never) as Promise<{ text?: string }>
+
+describe('ブラウザの全体図', () => {
+  test('[全体図] と /flow web で、枠と中身のファイルが書かれ、開くコマンドにそのパスが渡る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const out = await web($)
+    expect(out.text).toBe(`全体図を開きました: ${PAGE}/flow.html`)
+    expect(w.files.get(`${PAGE}/flow.html`)?.text).toContain('<!DOCTYPE html>')
+    expect(pageData(w)?.graph).toContain('data-id="nb"')
+    expect(w.state.ran).toContainEqual(['open', `${PAGE}/flow.html`])
+    w.state.ran = []
+    const ui = await $.ui.mount(pane(60, 20))
+    expect((await ui.find({ key: 'web' }))?.props.hotkey).toBe('o')
+    await ui.press({ key: 'web' })
+    await w.clock.settle()
+    await ui.unmount()
+    expect(w.state.ran).toContainEqual(['open', `${PAGE}/flow.html`])
+  })
+
+  test('ペインを開いて描いただけでは、ペインにキーを渡さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const before = w.state.focused
+    const ui = await $.ui.mount(pane(60, 20))
+    await mark($, { event: 'start', target: 'q1' })
+    await w.clock.settle()
+    await ui.unmount()
+    expect(w.state.focused).toBe(before)
+  })
+
+  test('開くコマンドが失敗したときは、理由をトーストに出す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.state.openExit = 1
+    expect((await web($)).text).toContain(`ブラウザで開いてください: ${PAGE}/flow.html`)
+    expect(w.state.toasts).toContain('全体図を開けませんでした: 開くコマンドが終了コード 1 で終わりました')
+  })
+
+  test('ほかのセッションが作ったページにも書き、ifVersion が外れたら読み直して当て直す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const made = w.files.get(`${PAGE}/flow.data.js`)?.text ?? ''
+    // 開く操作をしていないセッションとして、ページのファイルだけがある状態にする
+    w.files.clear()
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(wide()))
+    w.put(`${PAGE}/flow.html`, 'frame')
+    w.put(`${PAGE}/flow.data.js`, made)
+    let raced = false
+    w.state.afterRead = path => {
+      if (raced || !path.endsWith('flow.data.js')) return
+      raced = true
+      const data = parseData(made)
+      if (data) w.put(path, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, working: [{ session: 'other000', since: NOW }] })};\n`)
+    }
+    await turn($, w)
+    expect(raced).toBe(true)
+    expect(pageData(w)?.working.map(x => x.session).sort()).toEqual(['other000', 'sess1111'])
+  })
+
+  test('mod のデータのフォルダにあるページにも、開く操作をしていないセッションが書く', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const alt = pageDir('/plugin-data/pages', ROOT, 'docs/flows/attrition.flow.yaml')
+    w.state.failWriteUnder = '/home/me'
+    await web($)
+    w.state.failWriteUnder = undefined
+    await turn($, w)
+    expect(pageData(w, alt)?.working).toHaveLength(1)
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+  })
+
+  test('開いた後の書き込みが失敗しても、申告と表示が続き、トーストは出ない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    w.state.failWriteUnder = '/home/me'
+    w.state.failWriteError = 'EACCES'
+    expect(resultText(await mark($, { event: 'done', target: 'q2', note: 'x' }))).toContain('受け付けました')
+    await turn($, w)
+    await endTurn($, w)
+    expect(w.state.toasts).toEqual([])
+  })
+
+  test('読めない中身でも枠の版が新しければ書かない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const newer = `window.__FLOW_PAGE__ = {"frame":${FRAME_VERSION + 1},"shape":"new"};\n`
+    w.put(`${PAGE}/flow.data.js`, newer)
+    await turn($, w)
+    await w.clock.advance(300)
+    await w.clock.settle()
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.text).toBe(newer)
+  })
+
+  test('/clear で ID が変わっても前の ID の記録を消し、/flow init でも消える', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    await turn($, w)
+    await $.session.end({ reason: 'clear', sessionId: w.state.sessionId } as never)
+    w.state.sessionId = 'sess2222-bbbb'
+    await w.clock.advance(600)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+    await turn($, w)
+    expect(pageData(w)?.working.map(x => x.session)).toEqual(['sess2222'])
+    await $.command.run({ command: 'flow', args: 'init' } as never)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+  })
+
+  test('接続していないときの /flow web は、その旨を返す', async ($, on) => {
+    const w = world(on)
+    await start($, w)
+    expect((await web($)).text).toBe('接続しているフローがありません。')
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+  })
+
+  test('ホームを取れず、mod のデータのフォルダにも書けないときは、トーストが出る', async ($, on) => {
+    const w = world(on)
+    w.state.home = undefined
+    w.state.failWriteUnder = '/plugin-data'
+    await started($, w)
+    expect((await web($)).text).toContain('全体図を開けませんでした')
+    expect(w.state.toasts.some(t => t.startsWith('全体図を開けませんでした'))).toBe(true)
+  })
+
+  test('ホームの下に書けなければ、mod のデータのフォルダに書く', async ($, on) => {
+    const w = world(on)
+    w.state.failWriteUnder = '/home/me'
+    await started($, w)
+    const alt = pageDir('/plugin-data/pages', ROOT, 'docs/flows/attrition.flow.yaml')
+    expect((await web($)).text).toBe(`全体図を開きました: ${alt}/flow.html`)
+    expect(pageData(w, alt)).toBeDefined()
+  })
+
+  test('ページがあれば、開く操作をしていないセッションでも、フローの更新とターンの開始・終了で書き直される', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    // ほかのセッションが開いたページ(接続した後で作られた)
+    await web($)
+    const before = w.files.get(`${PAGE}/flow.data.js`)?.version
+    await mark($, { event: 'done', target: 'q2', note: '推移を確認' })
+    await w.clock.settle()
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.version).not.toBe(before)
+    expect(pageData(w)?.log).toContain('推移を確認')
+    await turn($, w)
+    expect(pageData(w)?.working.map(x => x.session)).toEqual(['sess1111'])
+    // 作業中の記録だけを変える書き込みでは、図の HTML は変わらない(目印を入れて確かめる)
+    const data = pageData(w)
+    if (!data) throw new Error('no page')
+    w.put(`${PAGE}/flow.data.js`, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, graph: 'MARK' })};\n`)
+    await endTurn($, w)
+    expect(pageData(w)?.working).toEqual([])
+    expect(pageData(w)?.graph).toBe('MARK')
+  })
+
+  test('ページが無いフローと、ページのフォルダを消した後では書かれない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await turn($, w)
+    await endTurn($, w)
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+    await web($)
+    for (const key of [...w.files.keys()]) if (key.startsWith(PAGE)) w.files.delete(key)
+    await mark($, { event: 'done', target: 'q2', note: 'x' })
+    await turn($, w)
+    await endTurn($, w)
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+  })
+
+  test('中身が変わらない読み直しでは書かれない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const before = w.files.get(`${PAGE}/flow.data.js`)?.version
+    // 版を返さないと、3 秒おきに毎回読み直す
+    w.state.noVersion = true
+    await w.clock.advance(6100)
+    await w.clock.settle()
+    w.state.noVersion = false
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.version).toBe(before)
+  })
+
+  test('ほかのセッションの作業中の記録は残し、読めない中身では 1 回読み直してから、このセッションの記録だけで書く', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const data = pageData(w)
+    if (!data) throw new Error('no page')
+    w.put(`${PAGE}/flow.data.js`, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, working: [{ session: 'other000', since: NOW }] })};\n`)
+    await turn($, w)
+    expect(pageData(w)?.working.map(x => x.session).sort()).toEqual(['other000', 'sess1111'])
+    w.put(`${PAGE}/flow.data.js`, 'window.__FLOW_PAGE__ = {"fra')
+    await endTurn($, w)
+    await w.clock.advance(300)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+    expect(pageData(w)?.graph).toContain('data-id="nb"')
+  })
+
+  test('ファイルの枠の版が古いときは枠も書き直し、新しいときは何も書かない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const data = pageData(w)
+    if (!data) throw new Error('no page')
+    w.put(`${PAGE}/flow.html`, 'old frame')
+    w.put(`${PAGE}/flow.data.js`, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, frame: FRAME_VERSION - 1 })};\n`)
+    await turn($, w)
+    expect(w.files.get(`${PAGE}/flow.html`)?.text).toContain('<!DOCTYPE html>')
+    expect(pageData(w)?.frame).toBe(FRAME_VERSION)
+    const newer = `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, frame: FRAME_VERSION + 1 })};\n`
+    w.put(`${PAGE}/flow.data.js`, newer)
+    w.put(`${PAGE}/flow.html`, 'newer frame')
+    await endTurn($, w)
+    await web($)
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.text).toBe(newer)
+    expect(w.files.get(`${PAGE}/flow.html`)?.text).toBe('newer frame')
+  })
+
+  test('/flow off・セッションの終了・別のフローへの接続で、このセッションの作業中の記録が消える', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    await turn($, w)
+    expect(pageData(w)?.working).toHaveLength(1)
+    await $.command.run({ command: 'flow', args: 'off' } as never)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+    await $.command.run({ command: 'flow', args: 'attrition' } as never)
+    await turn($, w)
+    expect(pageData(w)?.working).toHaveLength(1)
+    await $.session.end({ reason: 'other', sessionId: w.state.sessionId } as never)
+    expect(pageData(w)?.working).toEqual([])
+    await turn($, w)
+    expect(pageData(w)?.working).toHaveLength(1)
+    w.put(`${DIR}/other.flow.yaml`, writeFlow(sample('別の分析')))
+    await $.command.run({ command: 'flow', args: 'other' } as never)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+  })
+
+  test('フローを読めない状態の間も、作業中の記録は消える', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    await turn($, w)
+    w.put(`${DIR}/attrition.flow.yaml`, 'version: 1\nsteps: [')
+    const ended = $.turn.complete({ turnId: 't', reason: 'answer', answer: '', durationMs: 1, isAborted: false } as never)
+    await w.clock.advance(1000)
+    await ended
+    await w.clock.advance(1000)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+  })
+
+  test('フロー名 web は作れない', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/.gitkeep`, '')
+    await start($, w)
+    expect(resultText(await set($, { name: 'web', title: 'x', steps: [{ id: 'a', title: 'a' }] }))).toContain('init・off・web 以外')
+  })
+
+  test('ターミナル以外の表示先では、全体図を書かない', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    const started = $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+    await w.clock.advance(300)
+    await started
+    await $.command.run({ command: 'flow', args: 'attrition' } as never)
+    expect((await web($)).text).toBe('全体図は、ターミナルのセッションで開けます。')
+    await turn($, w)
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
   })
 })

@@ -83,9 +83,9 @@ describe('作る', () => {
     expect(no(createFlow({ title: 'a', steps: [{ id: 'a', title: 'x' }, { id: 'a', title: 'y' }] }, ctx))).toMatch(/重複/)
   })
 
-  test('名前に使えるのは英小文字・数字・- で、init と off は使えない', () => {
+  test('名前に使えるのは英小文字・数字・- で、init・off・web は使えない', () => {
     expect(isValidName('turnover-2')).toBe(true)
-    for (const name of ['init', 'off', 'Turnover', 'a/b', '../x', '', 'a.b']) expect(isValidName(name), name).toBe(false)
+    for (const name of ['init', 'off', 'web', 'Turnover', 'a/b', '../x', '', 'a.b']) expect(isValidName(name), name).toBe(false)
   })
 })
 
