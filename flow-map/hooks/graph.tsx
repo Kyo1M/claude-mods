@@ -107,13 +107,17 @@ const Graph: ClientModule<GraphProps, GraphState> = (props, surface) => {
         const lay = layoutOf(p)
         if (drag.moved) {
           const focus = focusAt(p.model, lay, now.pan.x, view(p).columns)
-          if (focus) surface.post({ type: 'focus', step: focus })
+          // by: 'person' はヒトの操作からの知らせ。フックはこのときだけペインにキーを渡す
+          if (focus) surface.post({ type: 'focus', step: focus, by: 'person' })
           return
         }
-        // 1 行目(画面の外の工程の数)は押しても何もしない
-        if (drag.y === 0) return
+        // 1 行目(画面の外の工程の数)は、選択を変えずにキーだけを渡す
+        if (drag.y === 0) {
+          surface.post({ type: 'press', by: 'person' })
+          return
+        }
         const hit = hitAt(lay, now.pan.x + drag.x, now.pan.y + drag.y - 1)
-        surface.post({ type: 'select', id: hit ? hit.id : null })
+        surface.post({ type: 'select', id: hit ? hit.id : null, by: 'person' })
       }
     })
     surface.setState(state)
