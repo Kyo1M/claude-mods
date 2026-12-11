@@ -39,6 +39,7 @@ function world(on: On) {
     changes: [] as { path: string; state: 'untracked' | 'added' }[],
     tools: [] as string[],
     opened: [] as string[],
+    focused: 0,
     copies: [] as string[],
     /** fs.stat の回数と、版を返さないか */
     stats: 0,
@@ -121,6 +122,7 @@ function world(on: On) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', (_, e) => {
     state.opened.push(e.id)
+    if (e.focus === true) state.focused += 1
     return { value: { isPlaced: true } }
   })
   on('ui.close', () => {
@@ -788,6 +790,32 @@ describe('ペインの図', () => {
     const line = await $.ui.mount(band())
     expect((await line.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
     await line.unmount()
+  })
+
+  test('図の部品とボタンを押すと、ペインにキーを渡す。[閉じる] では渡さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(60, 20))
+    const focused = () => w.state.focused
+    let before = focused()
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.press({ key: 'back' })
+    expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.post({ type: 'select', id: null }, { in: 'graph' })
+    expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.post({ type: 'focus', step: 'nb' }, { in: 'graph' })
+    expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.press({ key: 'move:next' })
+    expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.press({ key: 'close' })
+    expect(focused()).toBe(before)
+    await ui.unmount()
   })
 
   test('選んでいた箱が無くなっても [経路へ] で戻れる', async ($, on) => {

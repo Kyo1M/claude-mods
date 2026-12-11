@@ -542,6 +542,14 @@ async function connectTo($: EngineInterface, root: string, file: string) {
   return { text: `フロー「${loaded.flow.title}」(${file})に接続しました。`, context: [summary] }
 }
 
+/**
+ * ペインにキーを渡す。図の部品とボタンは、押しても本体がペインにキーを渡さないので、押したときに mod が渡す。
+ * 本体は、プロンプトが空でキーを持っているときだけ受け付ける(入力中の文字があれば、キーはプロンプトに残る)
+ */
+function focusPane($: EngineInterface, title: string): void {
+  void $.ui.open({ id: PANE, title, focus: true }).catch(() => undefined)
+}
+
 async function openArtifact($: EngineInterface, artifact: Artifact): Promise<void> {
   const root = await read($, stRoot)
   const checked = checkArtifacts([{ path: artifact.path, url: artifact.url }])
@@ -893,6 +901,8 @@ export const register: Register = (on, options) => {
       const step = data.step
       await update($, stFocus, () => step)
     }
+    const view = await read($, stView)
+    if (view.kind === 'connected') focusPane($, view.flow.title)
     return {}
   })
 
@@ -936,18 +946,22 @@ export const register: Register = (on, options) => {
         move: await read($, stMove),
         fault: fault !== null && fault.updated === view.flow.updated ? fault.reason : undefined,
         onOpen: artifact => {
+          focusPane($, view.flow.title)
           void openArtifact($, artifact)
         },
         onSelect: selection => {
+          focusPane($, view.flow.title)
           void update($, stSelected, () => selection)
         },
         onMove: button => {
+          focusPane($, view.flow.title)
           void moveGraph($, button, view.flow, graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
         },
         onClose: () => {
           void $.ui.close({ id: PANE }).catch(() => undefined)
         },
         onCopy: text => {
+          focusPane($, view.flow.title)
           void $.ui
             .copy({ text })
             .then(result => $.ui.toast(result.isCopied ? `コピーしました: ${text}` : `コピーできませんでした: ${text}`))
