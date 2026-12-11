@@ -63,6 +63,9 @@ function world(on: On) {
     home: '/home/me' as string | undefined,
     /** この前置きのパスへの書き込みを失敗させる */
     failWriteUnder: undefined as string | undefined,
+    failWriteError: 'EACCES',
+    /** 開くコマンド(open)の終了コード */
+    openExit: 0,
     toasts: [] as string[],
     /** git ls-files が新しいフォルダの中に並べるファイル */
     untrackedIn: {} as Record<string, string[]>,
@@ -113,7 +116,7 @@ function world(on: On) {
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? state.home : undefined }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/plugin-data' } }))
   on('fs.write', (_, e) => {
-    if (state.failWriteUnder && e.path.startsWith(state.failWriteUnder)) throw new Error(`EACCES ${e.path}`)
+    if (state.failWriteUnder && e.path.startsWith(state.failWriteUnder)) throw new Error(`${state.failWriteError} ${e.path}`)
     const file = files.get(e.path)
     if (e.ifVersion !== undefined) {
       state.writes += 1
@@ -152,7 +155,8 @@ function world(on: On) {
     state.ran.push([...e.argv])
     const dir = e.argv[0] === 'git' ? e.argv[e.argv.length - 1] : undefined
     const stdout = dir ? (state.untrackedIn[dir] ?? []).map(f => `${f}\0`).join('') : ''
-    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
+    const exitCode = e.argv[0] === 'open' ? state.openExit : 0
+    return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } as never }
   })
   on('tool.call', { tool: 'Write' }, (_, e) => {
     const path = String((e as { file_path?: unknown }).file_path)
@@ -811,17 +815,24 @@ describe('ペインの図', () => {
     const ui = await $.ui.mount(pane(60, 20))
     const focused = () => w.state.focused
     let before = focused()
-    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    await ui.post({ type: 'select', id: 'nb', by: 'person' }, { in: 'graph' })
     expect(focused()).toBe(before + 1)
     before = focused()
     await ui.press({ key: 'back' })
     expect(focused()).toBe(before + 1)
     before = focused()
-    await ui.post({ type: 'select', id: null }, { in: 'graph' })
+    await ui.post({ type: 'select', id: null, by: 'person' }, { in: 'graph' })
     expect(focused()).toBe(before + 1)
     before = focused()
-    await ui.post({ type: 'focus', step: 'nb' }, { in: 'graph' })
+    await ui.post({ type: 'focus', step: 'nb', by: 'person' }, { in: 'graph' })
     expect(focused()).toBe(before + 1)
+    before = focused()
+    await ui.post({ type: 'press', by: 'person' }, { in: 'graph' })
+    expect(focused()).toBe(before + 1)
+    // 図の部品が自分で送る知らせ(描き始めたとき・現在地が変わったとき)では渡さない
+    before = focused()
+    await ui.post({ type: 'focus', step: 'nb' }, { in: 'graph' })
+    expect(focused()).toBe(before)
     before = focused()
     await ui.press({ key: 'move:next' })
     expect(focused()).toBe(before + 1)
@@ -1181,6 +1192,100 @@ describe('ブラウザの全体図', () => {
     expect(w.state.ran).toContainEqual(['open', `${PAGE}/flow.html`])
   })
 
+  test('ペインを開いて描いただけでは、ペインにキーを渡さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const before = w.state.focused
+    const ui = await $.ui.mount(pane(60, 20))
+    await mark($, { event: 'start', target: 'q1' })
+    await w.clock.settle()
+    await ui.unmount()
+    expect(w.state.focused).toBe(before)
+  })
+
+  test('開くコマンドが失敗したときは、理由をトーストに出す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.state.openExit = 1
+    expect((await web($)).text).toContain(`ブラウザで開いてください: ${PAGE}/flow.html`)
+    expect(w.state.toasts).toContain('全体図を開けませんでした: 開くコマンドが終了コード 1 で終わりました')
+  })
+
+  test('ほかのセッションが作ったページにも書き、ifVersion が外れたら読み直して当て直す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const made = w.files.get(`${PAGE}/flow.data.js`)?.text ?? ''
+    // 開く操作をしていないセッションとして、ページのファイルだけがある状態にする
+    w.files.clear()
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(w.flowAt === undefined ? wide() : wide()))
+    w.put(`${PAGE}/flow.html`, 'frame')
+    w.put(`${PAGE}/flow.data.js`, made)
+    let raced = false
+    w.state.afterRead = path => {
+      if (raced || !path.endsWith('flow.data.js')) return
+      raced = true
+      const data = parseData(made)
+      if (data) w.put(path, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, working: [{ session: 'other000', since: NOW }] })};\n`)
+    }
+    await turn($, w)
+    expect(raced).toBe(true)
+    expect(pageData(w)?.working.map(x => x.session).sort()).toEqual(['other000', 'sess1111'])
+  })
+
+  test('mod のデータのフォルダにあるページにも、開く操作をしていないセッションが書く', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const alt = pageDir('/plugin-data/pages', ROOT, 'docs/flows/attrition.flow.yaml')
+    w.state.failWriteUnder = '/home/me'
+    await web($)
+    w.state.failWriteUnder = undefined
+    await turn($, w)
+    expect(pageData(w, alt)?.working).toHaveLength(1)
+    expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+  })
+
+  test('開いた後の書き込みが失敗しても、申告と表示が続き、トーストは出ない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    w.state.failWriteUnder = '/home/me'
+    w.state.failWriteError = 'EACCES'
+    expect(resultText(await mark($, { event: 'done', target: 'q2', note: 'x' }))).toContain('受け付けました')
+    await turn($, w)
+    await endTurn($, w)
+    expect(w.state.toasts).toEqual([])
+  })
+
+  test('読めない中身でも枠の版が新しければ書かない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const newer = `window.__FLOW_PAGE__ = {"frame":${FRAME_VERSION + 1},"shape":"new"};\n`
+    w.put(`${PAGE}/flow.data.js`, newer)
+    await turn($, w)
+    await w.clock.advance(300)
+    await w.clock.settle()
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.text).toBe(newer)
+  })
+
+  test('/clear で ID が変わっても前の ID の記録を消し、/flow init でも消える', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    await turn($, w)
+    await $.session.end({ reason: 'clear', sessionId: w.state.sessionId } as never)
+    w.state.sessionId = 'sess2222-bbbb'
+    await w.clock.advance(600)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+    await turn($, w)
+    expect(pageData(w)?.working.map(x => x.session)).toEqual(['sess2222'])
+    await $.command.run({ command: 'flow', args: 'init' } as never)
+    await w.clock.settle()
+    expect(pageData(w)?.working).toEqual([])
+  })
+
   test('接続していないときの /flow web は、その旨を返す', async ($, on) => {
     const w = world(on)
     await start($, w)
@@ -1188,9 +1293,10 @@ describe('ブラウザの全体図', () => {
     expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
   })
 
-  test('ホームを取れないとき・書けないときは、トーストが出る', async ($, on) => {
+  test('ホームを取れず、mod のデータのフォルダにも書けないときは、トーストが出る', async ($, on) => {
     const w = world(on)
     w.state.home = undefined
+    w.state.failWriteUnder = '/plugin-data'
     await started($, w)
     expect((await web($)).text).toContain('全体図を開けませんでした')
     expect(w.state.toasts.some(t => t.startsWith('全体図を開けませんでした'))).toBe(true)
@@ -1217,11 +1323,13 @@ describe('ブラウザの全体図', () => {
     expect(pageData(w)?.log).toContain('推移を確認')
     await turn($, w)
     expect(pageData(w)?.working.map(x => x.session)).toEqual(['sess1111'])
-    // 作業中の記録だけを変える書き込みでは、図の HTML は変わらない
-    const graph = pageData(w)?.graph
+    // 作業中の記録だけを変える書き込みでは、図の HTML は変わらない(目印を入れて確かめる)
+    const data = pageData(w)
+    if (!data) throw new Error('no page')
+    w.put(`${PAGE}/flow.data.js`, `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, graph: 'MARK' })};\n`)
     await endTurn($, w)
     expect(pageData(w)?.working).toEqual([])
-    expect(pageData(w)?.graph).toBe(graph)
+    expect(pageData(w)?.graph).toBe('MARK')
   })
 
   test('ページが無いフローと、ページのフォルダを消した後では書かれない', async ($, on) => {
@@ -1243,8 +1351,11 @@ describe('ブラウザの全体図', () => {
     await started($, w)
     await web($)
     const before = w.files.get(`${PAGE}/flow.data.js`)?.version
-    await w.clock.advance(3100)
+    // 版を返さないと、3 秒おきに毎回読み直す
+    w.state.noVersion = true
+    await w.clock.advance(6100)
     await w.clock.settle()
+    w.state.noVersion = false
     expect(w.files.get(`${PAGE}/flow.data.js`)?.version).toBe(before)
   })
 

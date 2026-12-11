@@ -35,8 +35,8 @@ export function fnv1a(text: string): string {
   return hash.toString(16).padStart(8, '0')
 }
 
-/** フォルダ名に使えない文字を `_` にする */
-const safeName = (text: string) => text.replace(/[^A-Za-z0-9._-]/g, '_') || '_'
+/** フォルダ名に使えない文字(パスの区切り、制御文字、空白など)を `_` にする。日本語は残す */
+const safeName = (text: string) => text.replace(/[\/\\:*?"<>|\s\u0000-\u001f]/g, '_').replace(/^\.+/, '_') || '_'
 
 /**
  * ページのフォルダ。`<base>/<作業ツリーのフォルダ名>-<フローの名前>-<8 桁>`。
@@ -78,6 +78,12 @@ const PREFIX = 'window.__FLOW_PAGE__ = '
 export function dataText(data: PageData): string {
   // </script> などで、ページの外の文脈に出ないよう `<` を符号にする
   return `${PREFIX}${JSON.stringify(data).replace(/</g, '\\u003c')};\n`
+}
+
+/** 中身のファイルの枠の版だけを読む(この mod が読めない形の中身でも、版の値は読む) */
+export function peekFrame(text: string): number | undefined {
+  const match = /^window\.__FLOW_PAGE__ = \{"frame":(\d+)/.exec(text.trim())
+  return match ? Number(match[1]) : undefined
 }
 
 /** 中身のファイルを読み戻す。欠けた文や形の異なるものは undefined */
@@ -131,7 +137,7 @@ export function fileUrl(path: string): string {
 }
 
 /** セッションの印の対応。番号は sessions の順番 */
-export function sessionMarks(flow: Flow): Record<string, SessionMark> {
+export function pageSessionMarks(flow: Flow): Record<string, SessionMark> {
   const out: Record<string, SessionMark> = {}
   flow.sessions.forEach((s, i) => {
     out[s.id] = { label: `S${i + 1}`, full: s.full ?? s.id, started: s.started }
@@ -227,7 +233,8 @@ function stepColumn(ctx: Ctx, step: Step, index: number): string {
     .flatMap(row => row.detours.map(d => ({ d, from: row === step ? undefined : (row as Item) })))
     .sort((a, b) => detourNumber(a.d.id) - detourNumber(b.d.id))
   const ids = [step.id, ...items.map(i => i.id), ...detours.map(x => x.d.id)]
-  const by = items.length === 0 ? progressedBy(flow, step.id) : []
+  // 項目を持つ工程では、工程そのものへの申告(項目の外の開始・完了など)を data-stepby に持つ
+  const by = progressedBy(flow, step.id)
   const body =
     items.length > 0
       ? `<ul class="items">${items.map(item => itemRow(ctx, item)).join('')}</ul>`
@@ -237,7 +244,7 @@ function stepColumn(ctx: Ctx, step: Step, index: number): string {
   return [
     link,
     '<div class="col">',
-    `<div class="box step s-${step.status}${isHereStep ? ' current' : ''}" data-id="${esc(step.id)}" data-ids="${esc(ids.join(' '))}"${items.length === 0 ? ` data-row="${esc(step.id)}" data-by="${esc(by.join(' '))}"` : ''}>`,
+    `<div class="box step s-${step.status}${isHereStep ? ' current' : ''}" data-id="${esc(step.id)}" data-ids="${esc(ids.join(' '))}"${items.length === 0 ? ` data-row="${esc(step.id)}" data-by="${esc(by.join(' '))}"` : ` data-stepby="${esc(by.join(' '))}"`}>`,
     `<div class="head"><span class="mark">${MARK[step.status]}</span><span class="title">${glowText(step.title, glowTitle)}${imaOnStep ? IMA : ''}</span><span class="count">${countText}</span>${items.length === 0 ? badges(flow, ctx.marks, step.id) : ''}</div>`,
     `<div class="body">${body}${artifactLinks(ctx.root, step.artifacts)}</div>`,
     '</div>',
@@ -291,7 +298,7 @@ function logHtml(flow: Flow, marks: Record<string, SessionMark>): string {
 
 /** 見出し・現在地の行・図・経路の HTML と、セッションの印の対応 */
 export function pageBody(flow: Flow, root: string, file: string): Pick<PageData, 'title' | 'header' | 'now' | 'graph' | 'log' | 'sessions'> {
-  const marks = sessionMarks(flow)
+  const marks = pageSessionMarks(flow)
   const ctx: Ctx = { flow, root, marks, here: position(flow) }
   return {
     title: flow.title,
@@ -413,7 +420,7 @@ tr.hidden { display: none; }
 (function () {
   var FRAME = ${FRAME_VERSION}
   var TTL = ${WORKING_TTL_MS}
-  var data = null, key = '', box = null, sess = null, fit = false
+  var data = null, key = '', box = null, sess = null, fit = false, shown = ''
   function $(id) { return document.getElementById(id) }
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] }) }
   function label(id) { var m = data.sessions[id]; return m ? m.label : id }
@@ -425,11 +432,13 @@ tr.hidden { display: none; }
     else fallback()
   }
   function active() { var now = Date.now(); return data.working.filter(function (w) { return now - w.since < TTL }) }
+  function activeKey() { return active().map(function (w) { return w.session }).join(' ') }
   function render() {
     var sc = $('scroll'), x = sc.scrollLeft, y = window.scrollY
     document.title = data.title + ' · flow-map'
     $('header').innerHTML = data.header
     var on = active()
+    shown = activeKey()
     document.body.classList.toggle('working', on.length > 0)
     $('now').innerHTML = data.now + (on.length ? ' · ' + on.map(function (w) { return esc(label(w.session)) }).join(' ') + ' が作業中' : '')
     $('graph').innerHTML = data.graph
@@ -451,6 +460,7 @@ tr.hidden { display: none; }
       var rows = col.querySelectorAll('[data-row], .detour')
       var any = false
       rows.forEach(function (r) { if (!sess || by(r)) any = true })
+      if (sess && (s.getAttribute('data-stepby') || '').split(' ').indexOf(sess) >= 0) any = true
       s.classList.toggle('faded', !!sess && !any)
       if (s.hasAttribute('data-row')) s.classList.toggle('faded', !!sess && !by(s))
     })
@@ -486,14 +496,17 @@ tr.hidden { display: none; }
       var next = window.__FLOW_PAGE__
       if (!next) return
       if (next.frame !== FRAME) {
-        // 枠の版が異なる中身は、同じ版の値につき 1 回だけ読み込み直す
+        // 枠の版が異なる中身は、同じ版の値につき 1 回だけ読み込み直す。読み込み直した後も合わなければ、そう出す
         var mark = 'flow-map-reloaded-' + next.frame
-        try { if (!sessionStorage.getItem(mark)) { sessionStorage.setItem(mark, '1'); location.reload() } } catch (e) {}
+        var again = false
+        try { again = !sessionStorage.getItem(mark); if (again) sessionStorage.setItem(mark, '1') } catch (e) {}
+        if (again) { location.reload(); return }
+        $('now').textContent = 'ページの版が異なります。/flow web で開き直してください'
         return
       }
       var k = JSON.stringify(next)
       // 中身が同じでも、作業中の記録が 12 時間を過ぎたら表示を変える(判定はブラウザの時計)
-      if (k === key && data) { if ((active().length > 0) !== document.body.classList.contains('working')) render(); return }
+      if (k === key && data) { if (shown !== activeKey()) render(); return }
       key = k; data = next; render()
     }
     // 書いている途中で読めなかったときは、前の表示を残す

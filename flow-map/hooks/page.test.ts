@@ -102,9 +102,18 @@ describe('全体図の中身', () => {
     let flow = sample()
     flow = ok(applySet(flow, { steps: [{ id: 'report', title: '<script>alert(1)</script>', done_when: 'a & b' }] }, S2))
     flow = ok(applyMark(flow, { event: 'artifact_add', target: 'report', artifacts: [{ path: 'r.md', label: '"><img>' }] }, S2))
+    flow = ok(applyMark(flow, { event: 'start', target: 'q3' }, S2))
+    flow = ok(applyMark(flow, { event: 'done', target: 'q3', note: '<b>メモ</b>' }, S2))
+    flow = ok(applyMark(flow, { event: 'detour_close', target: 'd1', result: '<i>結果</i>' }, S2))
+    flow.sessions.push({ id: '<sess>', full: '<full"id>', started: '' })
+    flow.log.push({ at: '', session: '<sess>', event: 'start', target: 'q4', title: '<t>', note: '<n>' })
     const all = JSON.stringify(body(flow))
     expect(all).not.toContain('<script>alert')
     expect(all).not.toContain('"><img>')
+    // HTML の欄(sessions は中身のデータで、ページのスクリプトが置き換えてから出す)
+    const b = body(flow)
+    const html = [b.header, b.now, b.graph, b.log].join('')
+    for (const raw of ['<b>メモ', '<i>結果', '<sess>', '<full"id>', '<t>', '<n>']) expect(html).not.toContain(raw)
     expect(all).toContain('&lt;script&gt;')
     expect(body(flow).header).toContain('離職率 &lt;分析&gt; &amp; &quot;比較&quot;')
   })
@@ -160,6 +169,10 @@ describe('中身のファイル', () => {
 })
 
 describe('置き場', () => {
+  test('日本語のフォルダ名は残し、パスの区切りや空白は _ にする', () => {
+    expect(pageDir('/b', '/work/分析 リポジトリ', 'docs/flows/x.flow.yaml')).toMatch(/^\/b\/分析_リポジトリ-x-[0-9a-f]{8}$/)
+  })
+
   test('ルートの異なる同じ名前のフォルダと、置き場の異なる同じ名前のフローで分かれる', () => {
     const a = pageDir('/h/.claude/flow-map/pages', '/work/a/repo', 'docs/flows/x.flow.yaml')
     const b = pageDir('/h/.claude/flow-map/pages', '/work/b/repo', 'docs/flows/x.flow.yaml')
