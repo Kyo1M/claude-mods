@@ -1218,7 +1218,7 @@ describe('ブラウザの全体図', () => {
     const made = w.files.get(`${PAGE}/flow.data.js`)?.text ?? ''
     // 開く操作をしていないセッションとして、ページのファイルだけがある状態にする
     w.files.clear()
-    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(w.flowAt === undefined ? wide() : wide()))
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(wide()))
     w.put(`${PAGE}/flow.html`, 'frame')
     w.put(`${PAGE}/flow.data.js`, made)
     let raced = false
