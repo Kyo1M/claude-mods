@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flow-map</title>
+<style>
+  :root {
+    --bg: #16181d; --panel: #1e2128; --line: #343842; --text: #d7dae0; --dim: #8b909b;
+    --done: #8fbf7f; --accent: #7fb8ff; --glow: #f2f8ff; --gray: #7c818c; --amber: #e8a93a; --amber-glow: #fff3d6;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f9; --panel: #ffffff; --line: #d5d9e0; --text: #23262d; --dim: #6b717c;
+      --done: #3f8a3a; --accent: #1f6fd0; --glow: #7fb8ff; --gray: #8a909b; --amber: #b87400; --amber-glow: #e8a93a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 14px 20px 6px; }
+  h1 { font-size: 18px; margin: 0; }
+  .chip { font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; color: var(--dim); }
+  .chip.active { color: var(--accent); border-color: var(--accent); }
+  .chip.done { color: var(--done); border-color: var(--done); }
+  .meta { color: var(--dim); font-size: 12px; }
+  .sess { display: inline-block; margin-right: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; cursor: default; }
+  .tools { margin-left: auto; display: flex; gap: 8px; }
+  button { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .now { padding: 0 20px 10px; color: var(--dim); }
+  .now b { color: var(--accent); }
+  .now .away { color: var(--amber); }
+  .legend { padding: 0 20px 8px; color: var(--dim); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+  #scroll { overflow: auto; padding: 6px 20px 18px; }
+  #track { display: flex; align-items: flex-start; width: max-content; }
+  .col { width: 250px; flex: none; }
+  .link { flex: none; width: 34px; margin-top: 20px; border-top: 2px dashed var(--line); }
+  .link.passed { border-top: 3px solid var(--done); margin-top: 19px; }
+  .box { background: var(--panel); border: 1.5px solid var(--gray); border-radius: 10px; cursor: pointer; }
+  .box.selected { outline: 2px solid var(--text); outline-offset: 2px; }
+  .step.s-done { border-color: var(--done); }
+  .step.s-doing { border-color: var(--accent); }
+  .step.current { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .head { display: flex; gap: 6px; align-items: baseline; padding: 8px 10px; font-weight: 600; }
+  .head .title { flex: 1; }
+  .head .count { color: var(--dim); font-weight: 400; font-size: 12px; }
+  .body { border-top: 1px solid var(--line); padding: 6px 10px 8px; }
+  ul.items { list-style: none; margin: 0; padding: 0; }
+  ul.items li { display: flex; gap: 6px; padding: 3px 0; }
+  ul.items li + li { border-top: 1px dotted var(--line); }
+  .mark { flex: none; width: 1.1em; text-align: center; }
+  .s-done > .mark, .s-done > .head .mark { color: var(--done); }
+  .s-doing > .mark, .s-doing > .head .mark { color: var(--accent); }
+  .s-todo > .mark, .s-skipped > .mark, .s-todo > .head .mark, .s-skipped > .head .mark { color: var(--gray); }
+  .s-todo .t, .s-skipped .t { color: var(--dim); }
+  .s-skipped .t { text-decoration: line-through; }
+  .sub { color: var(--dim); font-size: 12px; }
+  .arts { font-size: 12px; display: flex; flex-wrap: wrap; gap: 2px 10px; }
+  .arts a { color: var(--accent); text-decoration: none; }
+  .arts a:hover { text-decoration: underline; }
+  .arts a.auto { color: var(--dim); }
+  .here .t { color: var(--accent); font-weight: 700; }
+  .badge { font-size: 11px; color: var(--bg); background: var(--accent); border-radius: 8px; padding: 0 6px; margin-left: 6px; font-weight: 600; white-space: nowrap; }
+  .detour { position: relative; margin-top: 14px; padding: 6px 10px 8px; border-style: dashed; border-color: var(--gray); }
+  .detour::before { content: ""; position: absolute; left: 22px; top: -15px; height: 14px; border-left: 1.5px dashed var(--gray); }
+  .detour.open { border-style: solid; border-color: var(--amber); }
+  .detour.open::before { border-left: 1.5px solid var(--amber); }
+  .detour .t { font-weight: 600; }
+  .detour.open .t { color: var(--amber); }
+  .detour:not(.open) .t { color: var(--dim); font-weight: 400; }
+  .working .shine { background: linear-gradient(90deg, var(--c) 0%, var(--c) 40%, var(--g) 50%, var(--c) 60%, var(--c) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent !important; animation: shine 2s linear infinite; }
+  .shine { --c: var(--accent); --g: var(--glow); }
+  .detour .shine { --c: var(--amber); --g: var(--amber-glow); }
+  @keyframes shine { from { background-position: 100% 0; } to { background-position: -25% 0; } }
+  @media (prefers-reduced-motion: reduce) { .working .shine { animation: none; background: none; color: var(--c) !important; } }
+  #log { padding: 4px 20px 30px; }
+  #log h2 { font-size: 14px; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding-top: 12px; }
+  #log h2 span { color: var(--dim); font-weight: 400; font-size: 12px; }
+  table { border-collapse: collapse; font-size: 13px; }
+  td { padding: 2px 14px 2px 0; vertical-align: top; }
+  td.at, td.ss { color: var(--dim); white-space: nowrap; }
+  td.ev { white-space: nowrap; }
+  td.note { color: var(--dim); }
+  tr.ev-detour_open td.ev, tr.ev-detour_close td.ev { color: var(--amber); }
+  tr.ev-done td.ev { color: var(--done); }
+  tr.ev-start td.ev, tr.ev-reopen td.ev { color: var(--accent); }
+  .t { display: flex; gap: 6px; align-items: baseline; }
+  .t .tt { flex: 1; }
+  .sb { flex: none; font-size: 11px; font-weight: 400; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 3px; cursor: copy; white-space: nowrap; }
+  .sb:hover { color: var(--accent); border-color: var(--accent); }
+  .sess { cursor: pointer; padding: 1px 8px; }
+  .sess b { color: var(--text); font-weight: 600; }
+  .sess:hover, .sess.on { color: var(--accent); border-color: var(--accent); }
+  .faded { opacity: .28; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: .95; }
+</style>
+</head>
+<body>
+<header id="header"></header>
+<div class="now" id="now"></div>
+<div class="legend">
+  <span>✓ 完了</span><span>◐ 進行中</span><span>○ 未着手</span><span>– 見送り</span><span>↳ 横道(実線: 開いている、点線: 閉じた)</span><span>箱を押すと、経路をその箱に絞る</span><span>S1 = セッション1(その行を進めたセッション。押すと ID をコピー)</span>
+</div>
+<div id="scroll"><div id="track"></div></div>
+<section id="log"></section>
+<div id="toast"></div>
+<script>
+const MARK = { done: '✓', doing: '◐', todo: '○', skipped: '–' }
+const KIND = { data: 'データの異常', question: '新しい問い', design: '設計への戻り', review: '確認・レビュー', other: 'そのほか' }
+const EVENT = { start: '開始', done: '完了', skip: '見送り', reopen: '再開', detour_open: '横道', detour_close: '横道終了', artifact_add: '成果物', artifact_remove: '成果物削除', init: '作成', add: '追加', edit: '変更', status: '状態', artifact: '自動成果物', skill: 'skill', session: 'セッション' }
+const FLOW_STATUS = { active: '進行中', done: '完了', closed: '終了' }
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const shortTime = at => { const m = /^\d{4}-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(at || ''); return m ? `${m[1]}/${m[2]} ${m[3]}` : '' }
+
+let data = null, lastKey = '', selected = null, fit = false, sess = null
+const WORK = new Set(['start', 'done', 'skip', 'reopen', 'detour_open', 'detour_close'])
+const fullId = (flow, id) => { const s = (flow.sessions || []).find(s => s.id === id); return (s && s.full) || id }
+// その行(項目・項目の無い工程・横道)を進めたセッションの印。経路から引く
+function badges(flow, id) {
+  const ids = [...new Set((flow.log || []).filter(e => e.target === id && WORK.has(e.event)).map(e => e.session))]
+  return ids.map(sid => badge(flow, sid)).join('')
+}
+function badge(flow, sid) {
+  const i = (flow.sessions || []).findIndex(s => s.id === sid)
+  if (i < 0) return ''
+  return `<span class="sb" data-copy="${esc(fullId(flow, sid))}" title="セッション${i + 1}(${shortTime(flow.sessions[i].started)}〜) 押すと ID ${esc(fullId(flow, sid))} をコピー">S${i + 1}</span>`
+}
+const touched = (flow, id) => !sess || (flow.log || []).some(e => e.session === sess && e.target === id && WORK.has(e.event))
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text) } catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove() }
+  const t = document.getElementById('toast'); t.textContent = `コピーしました: ${text}`; t.classList.add('show'); clearTimeout(copy.timer); copy.timer = setTimeout(() => t.classList.remove('show'), 1800)
+}
+
+function sessionLabel(flow, id) { const i = (flow.sessions || []).findIndex(s => s.id === id); return i >= 0 ? `S${i + 1}` : '' }
+function starter(flow, detour) { const e = (flow.log || []).find(e => e.event === 'detour_open' && e.target === detour.id); return e ? sessionLabel(flow, e.session) : '' }
+function arts(list, root) {
+  if (!list || !list.length) return ''
+  return `<div class="arts">${list.map(a => {
+    const href = a.url ? a.url : 'file://' + (root + '/' + a.path).split('/').map(encodeURIComponent).join('/')
+    const label = a.label || (a.path ? a.path.split('/').pop() : a.url)
+    return `<a class="${a.auto ? 'auto' : ''}" href="${esc(href)}" target="_blank" title="${esc(a.path || a.url)}">${esc(label)}</a>`
+  }).join('')}</div>`
+}
+function rowNote(row) {
+  if (row.status === 'done' || row.status === 'skipped') return row.done_note ? esc(row.done_note) : ''
+  return row.done_when ? '条件: ' + esc(row.done_when) : ''
+}
+function detourHtml(flow, d, from, here, root) {
+  const open = d.status === 'open'
+  const sub = open ? KIND[d.kind] : (d.result ? '→ ' + esc(d.result) : '')
+  return `<div class="box detour ${open ? 'open' : ''} ${selected === d.id ? 'selected' : ''} ${touched(flow, d.id) ? '' : 'faded'}" data-id="${esc(d.id)}" data-ids="${esc(d.id)}">
+    <div class="t"><span class="tt"><span class="${here ? 'shine' : ''}">↳ ${esc(d.title)}</span>${here ? '<span class="badge">いま</span>' : ''}</span>${badges(flow, d.id)}</div>
+    <div class="sub">${sub}${from ? `<br>「${esc(from)}」から` : ''}</div>${arts(d.artifacts, root)}</div>`
+}
+function position(flow) {
+  for (const step of flow.steps) for (const row of [step, ...(step.items || [])]) if (row.id === flow.current) {
+    const open = (row.detours || []).filter(d => d.status === 'open')
+    return { step, row, detour: open[open.length - 1] }
+  }
+  return {}
+}
+
+function render() {
+  const { flow, root, file, working } = data
+  const here = position(flow)
+  document.title = `${flow.title} · flow-map`
+  document.body.classList.toggle('working', !!working)
+  document.getElementById('header').innerHTML = `
+    <h1>${esc(flow.title)}</h1><span class="chip ${esc(flow.status)}">${FLOW_STATUS[flow.status] || esc(flow.status)}</span>
+    <span class="meta">${(flow.sessions || []).map((s, i) => `<span class="sess ${sess === s.id ? 'on' : ''}" data-sess="${esc(s.id)}" title="${esc(s.full || s.id)} 押すと、このセッションが進めた行に絞る"><b>セッション${i + 1}(S${i + 1})</b> ${shortTime(s.started)}〜</span>`).join('')}</span>
+    <span class="meta">最後の更新 ${shortTime(flow.updated)}</span><span class="meta">${esc(file)}</span>
+    <span class="tools"><button id="fit">${fit ? '等倍で見る' : '全体を収める'}</button></span>`
+  document.getElementById('fit').onclick = () => { fit = !fit; render() }
+  document.getElementById('now').innerHTML = here.row
+    ? `いま: <b>${esc(here.row.title)}</b>${here.detour ? ` <span class="away">↳ ${esc(here.detour.title)}</span>` : ''}${working ? ' · Claude が作業中' : ''}`
+    : 'いま: (未選択)'
+
+  const track = document.getElementById('track')
+  track.innerHTML = flow.steps.map((step, i) => {
+    const items = step.items || []
+    const live = items.filter(x => x.status !== 'skipped')
+    const count = items.length && live.length ? `${live.filter(x => x.status === 'done').length}/${live.length}` : ''
+    const ids = [step.id, ...items.map(x => x.id), ...[step, ...items].flatMap(r => (r.detours || []).map(d => d.id))].join(' ')
+    const isHereStep = here.step && here.step.id === step.id
+    const shineStep = isHereStep && !here.detour
+    const body = items.length
+      ? `<ul class="items">${items.map(item => {
+          const isHere = flow.current === item.id
+          const away = (item.detours || []).some(d => d.status === 'open')
+          return `<li class="s-${item.status} ${isHere ? 'here' : ''} ${touched(flow, item.id) ? '' : 'faded'}"><span class="mark">${MARK[item.status]}</span><div style="flex:1">
+            <div class="t"><span class="tt"><span class="${isHere && !here.detour ? 'shine' : ''}">${esc(item.title)}</span>${away ? ' ↳' : ''}${isHere && !here.detour ? '<span class="badge">いま</span>' : ''}</span>${badges(flow, item.id)}</div>
+            <div class="sub">${rowNote(item)}</div>${arts(item.artifacts, root)}</div></li>`
+        }).join('')}</ul>`
+      : `<div class="sub">${rowNote(step)}</div>`
+    const detours = [step, ...items].flatMap(r => (r.detours || []).map(d => ({ d, from: r === step ? '' : r.title })))
+      .sort((a, b) => Number(a.d.id.slice(1)) - Number(b.d.id.slice(1)))
+    const prev = flow.steps[i - 1]
+    const link = i === 0 ? '' : `<div class="link ${prev.status === 'done' || prev.status === 'skipped' ? 'passed' : ''}"></div>`
+    return `${link}<div class="col">
+      <div class="box step s-${step.status} ${isHereStep ? 'current' : ''} ${selected === step.id ? 'selected' : ''} ${[step.id, ...items.map(x => x.id)].some(id => touched(flow, id)) ? '' : 'faded'}" data-id="${esc(step.id)}" data-ids="${esc(ids)}">
+        <div class="head"><span class="mark">${MARK[step.status]}</span><span class="title"><span class="${shineStep ? 'shine' : ''}">${esc(step.title)}</span>${shineStep && !items.length ? '<span class="badge">いま</span>' : ''}</span><span class="count">${count}</span>${items.length ? '' : badges(flow, step.id)}</div>
+        <div class="body">${body}${arts(step.artifacts, root)}</div>
+      </div>
+      ${detours.map(({ d, from }) => detourHtml(flow, d, from, here.detour && here.detour.id === d.id, root)).join('')}
+    </div>`
+  }).join('')
+  const scroll = document.getElementById('scroll')
+  track.style.zoom = 1
+  track.style.zoom = fit ? Math.min(1, (scroll.clientWidth - 40) / track.scrollWidth) : 1
+
+  const box = selected ? track.querySelector(`[data-id="${CSS.escape(selected)}"]`) : null
+  const only = box ? new Set(box.dataset.ids.split(' ')) : null
+  const rows = (flow.log || []).filter(e => (!only || only.has(e.target)) && (!sess || e.session === sess)).slice().reverse()
+  const boxTitle = box ? (box.querySelector('.title, .tt').textContent.replace(/いま$/, '').replace(/^↳ /, '')) : ''
+  const cond = [only ? `「${esc(boxTitle)}」` : '', sess ? `${sessionLabel(flow, sess)}(${esc(fullId(flow, sess))})` : ''].filter(Boolean).join(' と ')
+  document.getElementById('log').innerHTML = `<h2>経路 <span>${cond ? `${cond} に絞っている` : '新しい順'}</span>${sess ? `<button id="copysess">${sessionLabel(flow, sess)} の ID をコピー</button>` : ''}${cond ? '<button id="clear">すべての経路</button>' : ''}</h2>
+    <table>${rows.map(e => `<tr class="ev-${esc(e.event)}"><td class="at">${shortTime(e.at)}</td><td class="ss">${badge(flow, e.session)}</td><td class="ev">${EVENT[e.event] || esc(e.event)}</td><td>${esc(e.title)}</td><td class="note">${esc(e.note)}</td></tr>`).join('')}</table>`
+  const clear = document.getElementById('clear')
+  if (clear) clear.onclick = () => { selected = null; sess = null; render() }
+  const cs = document.getElementById('copysess')
+  if (cs) cs.onclick = () => copy(fullId(flow, sess))
+}
+
+document.getElementById('track').addEventListener('click', ev => {
+  if (ev.target.closest('a')) return
+  if (ev.target.closest('.sb')) return
+  const box = ev.target.closest('.box')
+  selected = box && box.dataset.id !== selected ? box.dataset.id : null
+  render()
+})
+document.addEventListener('click', ev => { const b = ev.target.closest('.sb'); if (b) copy(b.dataset.copy) })
+document.getElementById('header').addEventListener('click', ev => { const c = ev.target.closest('.sess'); if (!c) return; sess = sess === c.dataset.sess ? null : c.dataset.sess; render() })
+window.addEventListener('resize', () => data && render())
+
+// file:// のページからは fetch で読めないので、データの js を読み直して更新を拾う
+function load() {
+  const s = document.createElement('script')
+  s.src = 'flow.data.js?t=' + Date.now()
+  s.onload = () => {
+    s.remove()
+    const next = window.__FLOW_DATA__
+    const key = JSON.stringify(next)
+    if (key === lastKey) return
+    lastKey = key; data = next
+    const sc = document.getElementById('scroll'), x = sc.scrollLeft, y = window.scrollY
+    render(); sc.scrollLeft = x; window.scrollTo(0, y)
+  }
+  s.onerror = () => s.remove()
+  document.head.appendChild(s)
+}
+load(); setInterval(load, 2000)
+</script>
+</body>
+</html>
