@@ -944,6 +944,9 @@ export const register: Register = (on, options) => {
         onMove: button => {
           void moveGraph($, button, view.flow, graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
         },
+        onClose: () => {
+          void $.ui.close({ id: PANE }).catch(() => undefined)
+        },
         onCopy: text => {
           void $.ui
             .copy({ text })
