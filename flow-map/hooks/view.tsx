@@ -93,6 +93,7 @@ export type PaneArgs = {
   onCopy: (text: string) => void
   /** ペインを閉じる(セッションは閉じない) */
   onClose: () => void
+  onWeb: () => void
 }
 
 /** 成果物のボタンの名前。ラベル、ファイル名、PR の番号の順に選ぶ */
@@ -111,11 +112,11 @@ export function sessionMarks(flow: Flow): { shown: { id: string; label: string; 
 }
 
 const MOVE_BUTTONS: { key: MoveButton; label: string; hotkey: string }[] = [
-  { key: 'prev', label: '[◀ 前]', hotkey: 'p' },
-  { key: 'current', label: '[現在地]', hotkey: 'c' },
-  { key: 'next', label: '[次 ▶]', hotkey: 'n' },
-  { key: 'up', label: '[▲]', hotkey: 'k' },
-  { key: 'down', label: '[▼]', hotkey: 'j' },
+  { key: 'prev', label: '◀ 前', hotkey: 'p' },
+  { key: 'current', label: '現在地', hotkey: 'c' },
+  { key: 'next', label: '次 ▶', hotkey: 'n' },
+  { key: 'up', label: '▲', hotkey: 'k' },
+  { key: 'down', label: '▼', hotkey: 'j' },
 ]
 
 function logLine(flow: Flow, entry: LogEntry): string {
@@ -236,7 +237,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       </Box>,
       gray(`  最初の更新 ${shortTime(session.started)}${session.full ? '' : '(完全な ID は記録されていません)'}`),
       <Box>
-        <Button key="copy-session" plain hotkey="y" label="[コピー]" onPress={() => args.onCopy(full)} />
+        <Button key="copy-session" plain hotkey="y" label="コピー" onPress={() => args.onCopy(full)} />
       </Box>,
     ]
   }
@@ -296,15 +297,19 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
   // 見出し 2 行目:図を動かすボタン
   const buttons = (
     <Box flexDirection="row" justifyContent="space-between">
-      <Box flexDirection="row" flexShrink={1}>
+      {/* 幅が足りないときは、図を動かすボタンの右側を切る(右の [全体図]・[閉じる] に重ねない) */}
+      <Box flexDirection="row" flexShrink={1} overflow="hidden" height={1}>
         {MOVE_BUTTONS.map((b, index) => (
           <Box marginLeft={index === 0 ? 0 : 1} flexShrink={0}>
             <Button key={`move:${b.key}`} plain hotkey={b.hotkey} label={b.label} onPress={() => args.onMove(b.key)} />
           </Box>
         ))}
       </Box>
-      <Box flexShrink={0} marginLeft={1}>
-        <Button key="close" plain hotkey="q" label="[閉じる]" onPress={() => args.onClose()} />
+      <Box flexDirection="row" flexShrink={0} marginLeft={1}>
+        <Button key="web" plain hotkey="o" label="全体図" onPress={() => args.onWeb()} />
+        <Box marginLeft={1}>
+          <Button key="close" plain hotkey="q" label="閉じる" onPress={() => args.onClose()} />
+        </Box>
       </Box>
     </Box>
   )
@@ -336,7 +341,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       </Box>
       {selected.kind !== 'none' ? (
         <Box flexShrink={0} marginLeft={1}>
-          <Button key="back" plain hotkey="b" label="[経路へ]" onPress={() => args.onSelect({ kind: 'none' })} />
+          <Button key="back" plain hotkey="b" label="経路へ" onPress={() => args.onSelect({ kind: 'none' })} />
         </Box>
       ) : null}
     </Box>

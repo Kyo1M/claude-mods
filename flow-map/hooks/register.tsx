@@ -14,6 +14,8 @@ import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETO
 import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
 import { artifactAskText, autoCreateText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
 import { currentTarget, graphHeight, graphModel, stepIndex } from './layout'
+import { dataText, FRAME_VERSION, frameHtml, homeBase, pageBody, pageDir, parseData, peekFrame, sameData, withWorking } from './page'
+import type { PageData } from './page'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
 import type { MoveButton } from './view'
 
@@ -121,6 +123,13 @@ const WHEEL_COLUMNS = 4
 /** 図の上の行数(見出しとボタンの行) */
 const HEADER_ROWS = 2
 
+/** このセッションの表示先がターミナルか。全体図を開く・書くのはターミナルのセッションだけ */
+let terminal = false
+/** 最後に接続した先。別のフローに移ったときに、そのページから作業中の記録を消す */
+let pageAt: { root: string; file: string } | undefined
+/** 主の会話のターンを始めた時刻(ターンの実行中だけ)。全体図の作業中の記録に使う */
+let turnSince: number | undefined
+
 /** 設定。register で options から決める */
 const cfg = { flowDirs: ['docs/flows'], extensions: parseExtensions('md,pptx,docx,xlsx,pdf,html,ipynb'), autoOpen: true, autoCreate: true }
 
@@ -211,13 +220,17 @@ async function addPending($: EngineInterface, text: string): Promise<void> {
 }
 
 /** フローに接続する。表示・ツール・Claude 向けの文を整える */
-async function attach($: EngineInterface, file: string, flow: Flow, tell: 'context' | 'pending' | 'told'): Promise<void> {
+async function attach($: EngineInterface, file: string, flow: Flow, tell: 'context' | 'pending' | 'told', version?: number): Promise<void> {
   // 別のフローに接続し直したときは、ペインで選んでいる箱と図の位置の基準を戻す
   // (読めない状態や一時的に無かった状態から同じフローに戻ったときは戻さない)
   if (paneFile !== undefined && paneFile !== file) await resetPane($)
   paneFile = file
   await update($, stView, (): FlowMapView => ({ kind: 'connected', file, flow }))
   syncPoll($)
+  const root = await read($, stRoot)
+  if (pageAt && (pageAt.root !== root || pageAt.file !== file)) void pageStop($, pageAt)
+  pageAt = { root, file }
+  await pageFlowChanged($, file, flow, version)
   await registerTools($)
   const text = contextText(flow, file)
   const told = await read($, stTold)
@@ -309,7 +322,7 @@ async function connect($: EngineInterface): Promise<void> {
   }
   if (link?.mode === 'connected' && isFlowLink(link.file)) {
     const loaded = await load($, root, link.file)
-    if (loaded.ok) return attach($, link.file, loaded.flow, tell)
+    if (loaded.ok) return attach($, link.file, loaded.flow, tell, loaded.version)
     if (!loaded.missing) return detach($, { kind: 'error', message: loaded.message })
   }
   const found = await scan($, root)
@@ -319,7 +332,7 @@ async function connect($: EngineInterface): Promise<void> {
     if (only?.loaded.ok) {
       // 再開したときに同じフローへ戻れるよう、見つけて接続したフローも会話と一緒に保存する
       if (link === null) await setLink($, { mode: 'connected', file: only.file })
-      return attach($, only.file, only.loaded.flow, tell)
+      return attach($, only.file, only.loaded.flow, tell, only.loaded.version)
     }
   }
   if (active.length > 1) return detach($, { kind: 'choose', count: active.length })
@@ -342,8 +355,10 @@ async function reload($: EngineInterface): Promise<Flow | undefined> {
   if (loaded.ok) {
     seenVersion = loaded.version
     // 読んでいる間に別のフローへの接続や /flow off があったときは、その結果を上書きしない
-    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow))
+    if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow)) {
       await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'connected', file: view.file, flow: loaded.flow } : now))
+      await pageFlowChanged($, view.file, loaded.flow, loaded.version)
+    }
     return loaded.flow
   }
   if (loaded.missing) {
@@ -378,14 +393,17 @@ function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcom
         return { ok: false, reason: outcome.reason, flow: loaded.flow }
       }
       const text = writeFlow(outcome.flow)
+      let version: number | undefined
       if (loaded.version === undefined) {
         await $.fs.write(path, text)
       } else {
         const written = await $.fs.write(path, text, { ifVersion: loaded.version })
         if (!written.isSet) continue
         seenVersion = written.version
+        version = written.version
       }
       await update($, stView, (): FlowMapView => ({ kind: 'connected', file: view.file, flow: outcome.flow }))
+      await pageFlowChanged($, view.file, outcome.flow, version)
       return { ok: true, flow: outcome.flow, outcome }
     }
     return { ok: false, reason: 'ほかのセッションの書き込みと重なり、書けませんでした。もう一度申告する' }
@@ -513,7 +531,7 @@ async function handleSet($: EngineInterface, e: Record<string, unknown>) {
     return accepted(written.flow)
   }
   if (!name) return refused('フローを作るときは name を書く', undefined)
-  if (!isValidName(name)) return refused(`name は半角の英小文字・数字・- で、init と off 以外(${name})`, undefined)
+  if (!isValidName(name)) return refused(`name は半角の英小文字・数字・- で、init・off・web 以外(${name})`, undefined)
   const root = await read($, stRoot)
   for (const dir of cfg.flowDirs) {
     const exists = await $.fs.exists(abs(root, `${dir}/${name}.flow.yaml`)).catch(() => false)
@@ -526,7 +544,7 @@ async function handleSet($: EngineInterface, e: Record<string, unknown>) {
   const written = await $.fs.write(abs(root, file), writeFlow(made.flow), { ifVersion: 0 })
   if (!written.isSet) return refused(`同じ名前のフロー ${file} があります`, undefined)
   await setLink($, { mode: 'connected', file })
-  await attach($, file, made.flow, 'told')
+  await attach($, file, made.flow, 'told', written.version)
   await declared($, made.flow)
   return accepted(made.flow, `${file} を作り、このセッションを接続しました。`)
 }
@@ -536,10 +554,216 @@ async function connectTo($: EngineInterface, root: string, file: string) {
   if (!loaded.ok) return { text: loaded.message }
   await update($, stRoot, () => root)
   await setLink($, { mode: 'connected', file })
-  await attach($, file, loaded.flow, 'told')
+  await attach($, file, loaded.flow, 'told', loaded.version)
   await $.ui.open({ id: PANE, title: loaded.flow.title })
   const summary = contextText(loaded.flow, file)
   return { text: `フロー「${loaded.flow.title}」(${file})に接続しました。`, context: [summary] }
+}
+
+// ------------------------------------------------------------ ブラウザの全体図
+
+/** 全体図の書き込みを 1 つずつ順に処理する(フローの書き込みとは別の順番待ち) */
+let pageQueue: Promise<unknown> = Promise.resolve()
+function pageSerial<T>(work: () => Promise<T>): Promise<T> {
+  const run = pageQueue.then(work, work)
+  pageQueue = run.catch(() => undefined)
+  return run
+}
+
+type PageRequest = {
+  root: string
+  file: string
+  /** ページが無ければ作る(開く操作だけ) */
+  create?: boolean
+  /** 図の HTML を入れ替えるときのフローと、そのフローを読んだときの版 */
+  flow?: { flow: Flow; version: number | undefined; replace: boolean }
+  /** このセッションの作業中の記録を入れる(since)か消す(null) */
+  working?: { session: string; since: number | null }
+}
+
+type PageResult = { kind: 'written' | 'same' | 'newer'; html: string } | { kind: 'skipped' } | { kind: 'failed'; reason: string }
+
+async function homePageBase($: EngineInterface): Promise<string | undefined> {
+  const home = await $.env.get('HOME').catch(() => undefined)
+  return home ? homeBase(home) : undefined
+}
+
+async function pluginPageBase($: EngineInterface): Promise<string | undefined> {
+  const env = await $.process.hookEnv().catch(() => undefined)
+  const dir = env?.CLAUDE_PLUGIN_DATA
+  return dir ? `${dir.replace(/\/+$/, '')}/pages` : undefined
+}
+
+/** 置き場の候補。ホームの下が先で、書けなかったときの mod のデータのフォルダが後 */
+async function pageBases($: EngineInterface): Promise<string[]> {
+  const out: string[] = []
+  for (const base of [await homePageBase($), await pluginPageBase($)]) if (base !== undefined && !out.includes(base)) out.push(base)
+  return out
+}
+
+const dataPath = (base: string, root: string, file: string) => `${pageDir(base, root, file)}/flow.data.js`
+
+type ReadPage = { data?: PageData; frame?: number }
+
+/**
+ * 中身のファイルを読む。書いている途中の空や欠けた中身は、1 回だけ読み直す。
+ * 読めなくても、枠の版だけは読む(新しい版の mod が書いた、この mod が読めない形の中身を上書きしないため)
+ */
+async function readPage($: EngineInterface, path: string): Promise<ReadPage> {
+  let frame: number | undefined
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const text = await $.fs.read(path).catch(() => undefined)
+    const data = text === undefined ? undefined : parseData(text)
+    if (data) return { data, frame: data.frame }
+    frame = text === undefined ? frame : (peekFrame(text) ?? frame)
+    if (attempt === 0) await $.clock.sleep(200)
+  }
+  return frame === undefined ? {} : { frame }
+}
+
+async function writePageAt($: EngineInterface, base: string, req: PageRequest): Promise<PageResult> {
+  const dir = pageDir(base, req.root, req.file)
+  const html = `${dir}/flow.html`
+  const path = `${dir}/flow.data.js`
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    // 書く直前に毎回確かめる。無いときに書くと、消したページのフォルダが作り直されるため
+    const stat = await $.fs.stat(path).catch(() => undefined)
+    if (stat === undefined && !req.create) return { kind: 'skipped' }
+    const read = stat === undefined ? {} : await readPage($, path)
+    const existing = read.data
+    // 新しい版の mod が書いたページには書かない
+    if (read.frame !== undefined && read.frame > FRAME_VERSION) return { kind: 'newer', html }
+    let body: Pick<PageData, 'title' | 'header' | 'now' | 'graph' | 'log' | 'sessions'> | undefined = existing
+    if (req.flow && (req.flow.replace || !existing)) {
+      // 古い写しで、ほかのセッションが書いた新しい図を戻さない(新しい内容は 3 秒おきの読み直しが拾う)
+      const flowStat = await $.fs.stat(abs(req.root, req.file)).catch(() => undefined)
+      const fresh = req.flow.version === undefined || flowStat?.version === undefined || flowStat.version === req.flow.version
+      if (fresh || !existing) body = pageBody(req.flow.flow, req.root, req.file)
+    }
+    if (!body) return { kind: 'skipped' }
+    const now = await $.clock.now()
+    const session = await shortId($)
+    // 指定が無い書き込みでも、ターンの実行中なら、このセッションの記録を入れておく(読めない中身を書き直したときに消さない)
+    const mine = req.working ?? (turnSince !== undefined ? { session, since: turnSince } : undefined)
+    const working = mine ? withWorking(existing?.working ?? [], mine.session, mine.since, now) : withWorking(existing?.working ?? [], '', null, now)
+    const next: PageData = {
+      frame: FRAME_VERSION,
+      written: isoLocal(now),
+      title: body.title,
+      header: body.header,
+      now: body.now,
+      graph: body.graph,
+      log: body.log,
+      sessions: body.sessions,
+      working,
+    }
+    const frameStat = await $.fs.stat(html).catch(() => undefined)
+    const needsFrame = frameStat === undefined || !existing || existing.frame < FRAME_VERSION
+    if (!needsFrame && existing && sameData(existing, next)) return { kind: 'same', html }
+    if (needsFrame) {
+      // 枠も版を条件にして書く(確かめた後に、ほかのセッションが新しい枠を書いていたら戻さない)
+      if (frameStat?.version !== undefined || frameStat === undefined) {
+        const framed = await $.fs.write(html, frameHtml(), { ifVersion: frameStat?.version ?? 0 })
+        if (!framed.isSet) continue
+      } else {
+        await $.fs.write(html, frameHtml())
+      }
+    }
+    if (stat !== undefined && stat.version === undefined) {
+      await $.fs.write(path, dataText(next))
+      return { kind: 'written', html }
+    }
+    const written = await $.fs.write(path, dataText(next), { ifVersion: stat?.version ?? 0 })
+    if (written.isSet) return { kind: 'written', html }
+  }
+  return { kind: 'failed', reason: 'ほかのセッションの書き込みと重なりました' }
+}
+
+/** 待てば直る失敗か(ほかの書き込みと重なった ELOCKED・EBUSY)。このときは別の置き場に切り替えない */
+const isTransient = (error: unknown) => /ELOCKED|EBUSY/.test(String(error))
+
+/**
+ * 全体図を書く。ページがある置き場に書き、どこにも無ければ、開く操作のときだけホームの下に作る。
+ * ホームの下に権限で書けなければ、mod のデータのフォルダに作る
+ */
+function writePage($: EngineInterface, req: PageRequest): Promise<PageResult> {
+  return pageSerial(async () => {
+    if (!terminal) return { kind: 'skipped' }
+    const bases = await pageBases($)
+    if (bases.length === 0) return { kind: 'failed', reason: 'ホームのフォルダが分かりません' }
+    for (const base of bases) {
+      if (await $.fs.stat(dataPath(base, req.root, req.file)).then(() => true, () => false)) return writePageAt($, base, { ...req, create: false })
+    }
+    if (!req.create) return { kind: 'skipped' }
+    const [first, ...rest] = bases
+    if (first === undefined) return { kind: 'skipped' }
+    try {
+      return await writePageAt($, first, req)
+    } catch (error) {
+      const alt = rest[0]
+      if (alt === undefined || isTransient(error)) throw error
+      return writePageAt($, alt, req)
+    }
+  })
+}
+
+/** 待たずに全体図を書く。失敗しても表示・申告・ターンを止めない(次の書く機会に直る) */
+function pageSoon($: EngineInterface, req: PageRequest): void {
+  void writePage($, req).catch(() => undefined)
+}
+
+const shortId = async ($: EngineInterface) => (await $.session.id()).slice(0, 8)
+
+/** このセッションの作業中の記録を、前に書いたページから消す */
+async function pageStop($: EngineInterface, at: { root: string; file: string } | undefined, session?: string): Promise<void> {
+  if (!at) return
+  await writePage($, await stopRequest($, at, session ?? (await shortId($)))).catch(() => undefined)
+}
+
+/**
+ * 作業中の記録を消す書き込み。図の HTML はファイルのものを残し、ファイルを読めないときだけ、
+ * 接続しているフローの写しで描く(このセッションの記録だけで書く)
+ */
+async function stopRequest($: EngineInterface, at: { root: string; file: string }, session: string): Promise<PageRequest> {
+  const view = await read($, stView)
+  const flow = view.kind === 'connected' && view.file === at.file ? { flow: { flow: view.flow, version: seenVersion, replace: false } } : {}
+  return { root: at.root, file: at.file, working: { session, since: null }, ...flow }
+}
+
+/** フローの内容が変わったとき。ページがあれば図を入れ替える */
+async function pageFlowChanged($: EngineInterface, file: string, flow: Flow, version: number | undefined): Promise<void> {
+  const root = await read($, stRoot)
+  pageSoon($, { root, file, flow: { flow, version, replace: true } })
+}
+
+async function opener($: EngineInterface): Promise<string> {
+  const machine = await $.session.machine().catch(() => undefined)
+  return machine?.sysname === 'Linux' ? 'xdg-open' : 'open'
+}
+
+/** [全体図] と /flow web。ページを書いて、OS の開くコマンドで開く */
+async function openPage($: EngineInterface): Promise<{ text: string }> {
+  if (!terminal) return { text: '全体図は、ターミナルのセッションで開けます。' }
+  await serial(() => reload($)).catch(() => undefined)
+  const view = await read($, stView)
+  if (view.kind !== 'connected') return { text: '接続しているフローがありません。' }
+  const root = await read($, stRoot)
+  const result = await writePage($, { root, file: view.file, create: true, flow: { flow: view.flow, version: seenVersion, replace: true } }).catch(
+    (error: unknown): PageResult => ({ kind: 'failed', reason: String(error) }),
+  )
+  if (result.kind === 'failed' || result.kind === 'skipped') {
+    const reason = result.kind === 'failed' ? result.reason : 'ページを書けません'
+    $.ui.toast(`全体図を開けませんでした: ${reason}`)
+    return { text: `全体図を開けませんでした: ${reason}` }
+  }
+  pageAt = { root, file: view.file }
+  const ran = await $.process.run([await opener($), result.html]).catch(() => undefined)
+  if (!ran || ran.exitCode !== 0) {
+    const reason = ran ? `開くコマンドが終了コード ${ran.exitCode} で終わりました` : '開くコマンドを起動できません'
+    $.ui.toast(`全体図を開けませんでした: ${reason}`)
+    return { text: `全体図を開けませんでした(${reason})。ブラウザで開いてください: ${result.html}` }
+  }
+  return { text: `全体図を開きました: ${result.html}` }
 }
 
 /**
@@ -556,9 +780,7 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
   if (!checked.ok) return
   const target = artifact.path !== undefined ? abs(root, artifact.path) : artifact.url
   if (!target) return
-  const machine = await $.session.machine().catch(() => undefined)
-  const opener = machine?.sysname === 'Linux' ? 'xdg-open' : 'open'
-  const ran = await $.process.run([opener, target]).catch(() => undefined)
+  const ran = await $.process.run([await opener($), target]).catch(() => undefined)
   if (!ran || ran.exitCode !== 0) $.ui.toast(`開けませんでした: ${target}`)
 }
 
@@ -597,6 +819,9 @@ async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, gra
 /** 主の会話のターンの終わり:光を止め、申告からのターン数を数え、作業ツリーの新しいファイルを拾う */
 async function afterTurn($: EngineInterface): Promise<void> {
   await update($, stWorking, () => false)
+  turnSince = undefined
+  // フローを読めない間も、作業中の記録は消す(ターンの途中でブランチを切り替えたときに残さない)
+  if (pageAt) pageSoon($, await stopRequest($, pageAt, await shortId($)))
   const view = await read($, stView)
   // Claude が質問を返すなど、フローを作らずにターンを終えても、ツールを残して作成中のままにする
   // (やめるときは /flow off か /flow <名前>)
@@ -706,6 +931,10 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
 
 /** フローを作る依頼を Claude に送る(/flow init と、フローが無いときの /flow) */
 async function startInit($: EngineInterface, doc: string | undefined, consent: string): Promise<{ text: string }> {
+  void pageStop($, pageAt)
+  pageAt = undefined
+  // 接続を外したので、このターンの残りでは作業中の記録を入れない
+  turnSince = undefined
   await setLink($, null)
   await update($, stView, (): FlowMapView => ({ kind: 'init' }))
   syncPoll($)
@@ -734,14 +963,24 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'flow',
-      description: '作業のフローと現在地をペインに出す。/flow <名前> で接続、/flow init [文書] で作成、/flow off で外す',
-      argumentHint: '[名前 | init [文書] | off]',
+      description: '作業のフローと現在地をペインに出す。/flow <名前> で接続、/flow init [文書] で作成、/flow web でブラウザの全体図、/flow off で外す',
+      argumentHint: '[名前 | init [文書] | web | off]',
     })
-    if (e.surface === 'terminal') await connect($)
+    terminal = e.surface === 'terminal'
+    if (terminal) await connect($)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
+    // 全体図から、このセッションの作業中の記録を消す。待たないと終了までに届かないので、1 秒まで待つ。
+    // フックの中ではセッションの ID がまだ前の会話のものなので、ここで取る(/clear の後は ID が変わる)
+    const at = pageAt
+    // 終わった会話のターンなので、この後の書き込み(/clear の後の接続など)で作業中の記録を入れない
+    turnSince = undefined
+    if (at) {
+      const session = await shortId($).catch(() => undefined)
+      if (session) await Promise.race([pageStop($, at, session), $.clock.sleep(1000)]).catch(() => undefined)
+    }
     if (e.reason === 'clear' || e.reason === 'resume') {
       // フックの中ではセッションの ID が前のままで、再開の後の値はこの後に戻るので、少し待ってから接続する。
       // /clear の後は保存した接続先が残らないので、新しい会話として探し直す(設計書の接続の手順)
@@ -769,8 +1008,13 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined && (await read($, stView)).kind === 'connected') {
+    const view = await read($, stView)
+    if (e.agentId === undefined && view.kind === 'connected') {
       await update($, stWorking, () => true)
+      // フックの答えを待たせない(待つと最初のリクエストが遅れる)
+      const root = await read($, stRoot)
+      turnSince = await $.clock.now()
+      pageSoon($, { root, file: view.file, flow: { flow: view.flow, version: seenVersion, replace: false }, working: { session: await shortId($), since: turnSince } })
     }
     return next(e)
   })
@@ -835,8 +1079,12 @@ export const register: Register = (on, options) => {
       await update($, stPending, () => [])
       await update($, stTold, () => '')
       await $.ui.close({ id: PANE }).catch(() => undefined)
-      return { text: 'このセッションの接続を外しました(ファイルは変えていません)。' }
+      void pageStop($, pageAt)
+      pageAt = undefined
+      turnSince = undefined
+      return { text: 'このセッションの接続を外しました(フローのファイルは変えていません)。' }
     }
+    if (args === 'web') return openPage($)
     if (args === 'init' || args.startsWith('init ')) {
       const doc = args.slice('init'.length).trim() || undefined
       return startInit($, doc, `Typed /flow init${doc ? ` ${doc}` : ''}`)
@@ -901,8 +1149,8 @@ export const register: Register = (on, options) => {
       const step = data.step
       await update($, stFocus, () => step)
     }
-    const view = await read($, stView)
     // 図の部品は、描き始めたときと現在地が変わったときにも注目の工程を送るので、ヒトの操作のときだけキーを渡す
+    const view = await read($, stView)
     if (data.by === 'person' && view.kind === 'connected') focusPane($, view.flow.title)
     return {}
   })
@@ -960,6 +1208,10 @@ export const register: Register = (on, options) => {
         },
         onClose: () => {
           void $.ui.close({ id: PANE }).catch(() => undefined)
+        },
+        onWeb: () => {
+          focusPane($, view.flow.title)
+          void openPage($).catch(() => undefined)
         },
         onCopy: text => {
           focusPane($, view.flow.title)
