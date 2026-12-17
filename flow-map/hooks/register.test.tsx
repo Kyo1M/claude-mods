@@ -913,7 +913,7 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
-  test('ターンの実行中だけ光のコマが進み、動きを減らす設定では止まる', async ($, on) => {
+  test('ターンの実行中だけ光のコマが進み、ウィンドウが前面に無いときと動きを減らす設定では止まる', async ($, on) => {
     const w = world(on)
     await started($, w)
     const ui = await $.ui.mount(pane(40, 20))
@@ -926,10 +926,13 @@ describe('ペインの図', () => {
     const first = await colors()
     await ui.advance(250)
     expect(await colors()).not.toBe(first)
-    await ui.setMotionReduced(true)
-    const reduced = await colors()
-    await ui.advance(250)
-    expect(await colors()).toBe(reduced)
+    for (const still of [() => ui.setWindowFocused(false), () => ui.setMotionReduced(true)]) {
+      await still()
+      const stopped = await colors()
+      await ui.advance(250)
+      expect(await colors()).toBe(stopped)
+      await ui.setWindowFocused(true)
+    }
     await ui.unmount()
   })
 
