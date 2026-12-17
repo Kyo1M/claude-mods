@@ -1160,6 +1160,16 @@ describe('ほかのセッションの更新(続き)', () => {
     await back.unmount()
   })
 
+  test('接続先のファイルが無くなった後も、/flow で残りの進行中のフローに接続できる', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    w.files.delete(`${DIR}/attrition.flow.yaml`)
+    w.put(`${DIR}/other.flow.yaml`, writeFlow(sample('別の分析')))
+    await w.clock.advance(3000)
+    const out = (await $.command.run({ command: 'flow', args: '' } as never)) as { text?: string }
+    expect(out.text).toContain('フロー「別の分析」(docs/flows/other.flow.yaml)に接続しました')
+  })
+
   test('接続先のファイルが一時的に無い間は、ほかの進行中のフローに移らない', async ($, on) => {
     const w = world(on)
     await started($, w)
