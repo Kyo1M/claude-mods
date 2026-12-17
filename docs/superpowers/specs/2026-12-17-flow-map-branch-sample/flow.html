@@ -1,0 +1,122 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>flow-map 枝のある全体図の見本</title><style>
+  :root {
+    --bg: #16181d; --panel: #1e2128; --line: #343842; --text: #d7dae0; --dim: #8b909b;
+    --done: #8fbf7f; --accent: #7fb8ff; --glow: #f2f8ff; --gray: #7c818c; --amber: #e8a93a; --amber-glow: #fff3d6;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f9; --panel: #ffffff; --line: #d5d9e0; --text: #23262d; --dim: #6b717c;
+      --done: #3f8a3a; --accent: #1f6fd0; --glow: #7fb8ff; --gray: #8a909b; --amber: #b87400; --amber-glow: #e8a93a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 14px 20px 6px; }
+  h1 { font-size: 18px; margin: 0; }
+  .chip { font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; color: var(--dim); }
+  .chip.active { color: var(--accent); border-color: var(--accent); }
+  .chip.done { color: var(--done); border-color: var(--done); }
+  .meta { color: var(--dim); font-size: 12px; }
+  .sess { display: inline-block; margin-right: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; cursor: default; }
+  .tools { margin-left: auto; display: flex; gap: 8px; }
+  button { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .now { padding: 0 20px 10px; color: var(--dim); }
+  .now b { color: var(--accent); }
+  .now .away { color: var(--amber); }
+  .legend { padding: 0 20px 8px; color: var(--dim); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+  #scroll { overflow: auto; padding: 6px 20px 18px; }
+  #track { display: flex; align-items: flex-start; width: max-content; }
+  .col { width: 250px; flex: none; }
+  .link { flex: none; width: 34px; margin-top: 20px; border-top: 2px dashed var(--line); }
+  .link.passed { border-top: 3px solid var(--done); margin-top: 19px; }
+  .box { background: var(--panel); border: 1.5px solid var(--gray); border-radius: 10px; cursor: pointer; }
+  .box.selected { outline: 2px solid var(--text); outline-offset: 2px; }
+  .step.s-done { border-color: var(--done); }
+  .step.s-doing { border-color: var(--accent); }
+  .step.current { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .head { display: flex; gap: 6px; align-items: baseline; padding: 8px 10px; font-weight: 600; }
+  .head .title { flex: 1; }
+  .head .count { color: var(--dim); font-weight: 400; font-size: 12px; }
+  .body { border-top: 1px solid var(--line); padding: 6px 10px 8px; }
+  ul.items { list-style: none; margin: 0; padding: 0; }
+  ul.items li { display: flex; gap: 6px; padding: 3px 0; }
+  ul.items li + li { border-top: 1px dotted var(--line); }
+  .mark { flex: none; width: 1.1em; text-align: center; }
+  .s-done > .mark, .s-done > .head .mark { color: var(--done); }
+  .s-doing > .mark, .s-doing > .head .mark { color: var(--accent); }
+  .s-todo > .mark, .s-skipped > .mark, .s-todo > .head .mark, .s-skipped > .head .mark { color: var(--gray); }
+  .s-todo .t, .s-skipped .t { color: var(--dim); }
+  .s-skipped .t { text-decoration: line-through; }
+  .sub { color: var(--dim); font-size: 12px; }
+  .arts { font-size: 12px; display: flex; flex-wrap: wrap; gap: 2px 10px; }
+  .arts a { color: var(--accent); text-decoration: none; }
+  .arts a:hover { text-decoration: underline; }
+  .arts a.auto { color: var(--dim); }
+  .here .t { color: var(--accent); font-weight: 700; }
+  .badge { font-size: 11px; color: var(--bg); background: var(--accent); border-radius: 8px; padding: 0 6px; margin-left: 6px; font-weight: 600; white-space: nowrap; }
+  .detour { position: relative; margin-top: 14px; padding: 6px 10px 8px; border-style: dashed; border-color: var(--gray); }
+  .detour::before { content: ""; position: absolute; left: 22px; top: -15px; height: 14px; border-left: 1.5px dashed var(--gray); }
+  .detour.open { border-style: solid; border-color: var(--amber); }
+  .detour.open::before { border-left: 1.5px solid var(--amber); }
+  .detour .t { font-weight: 600; }
+  .detour.open .t { color: var(--amber); }
+  .detour:not(.open) .t { color: var(--dim); font-weight: 400; }
+  .working .shine { background: linear-gradient(90deg, var(--c) 0%, var(--c) 40%, var(--g) 50%, var(--c) 60%, var(--c) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent !important; animation: shine 2s linear infinite; }
+  .shine { --c: var(--accent); --g: var(--glow); }
+  .detour .shine { --c: var(--amber); --g: var(--amber-glow); }
+  @keyframes shine { from { background-position: 100% 0; } to { background-position: -25% 0; } }
+  @media (prefers-reduced-motion: reduce) { .working .shine { animation: none; background: none; color: var(--c) !important; } }
+  #log { padding: 4px 20px 30px; }
+  #log h2 { font-size: 14px; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding-top: 12px; }
+  #log h2 span { color: var(--dim); font-weight: 400; font-size: 12px; }
+  table { border-collapse: collapse; font-size: 13px; }
+  td { padding: 2px 14px 2px 0; vertical-align: top; }
+  td.at, td.ss { color: var(--dim); white-space: nowrap; }
+  td.ev { white-space: nowrap; }
+  td.note { color: var(--dim); }
+  tr.ev-detour_open td.ev, tr.ev-detour_close td.ev { color: var(--amber); }
+  tr.ev-done td.ev { color: var(--done); }
+  tr.ev-start td.ev, tr.ev-reopen td.ev { color: var(--accent); }
+  .t { display: flex; gap: 6px; align-items: baseline; }
+  .t .tt { flex: 1; }
+  .sb { flex: none; font-size: 11px; font-weight: 400; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 3px; cursor: copy; white-space: nowrap; }
+  .sb:hover { color: var(--accent); border-color: var(--accent); }
+  .sess { cursor: pointer; padding: 1px 8px; }
+  .sess b { color: var(--text); font-weight: 600; }
+  .sess:hover, .sess.on { color: var(--accent); border-color: var(--accent); }
+  .faded { opacity: .28; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 6px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: .95; }
+
+  #track { display: grid; align-items: stretch; width: max-content; }
+  .cell { width: 250px; display: flex; flex-direction: column; }
+  .cell .drop { flex: 1; margin-left: 12px; border-left: 2px solid var(--amber); min-height: 22px; }
+  .cell .drop.ended { border-left: 2px dashed var(--gray); }
+  .gap { position: relative; width: 44px; }
+  .gap .main { position: absolute; left: 0; right: 0; top: 20px; border-top: 2px dashed var(--line); }
+  .gap .main.passed { border-top: 3px solid var(--done); top: 19px; }
+  .gap .up { position: absolute; left: 21px; top: 22px; bottom: 0; border-left: 2px solid var(--done); }
+  .gap .up::before { content: ""; position: absolute; left: -6px; top: -2px; border: 5px solid transparent; border-top: 0; border-bottom: 8px solid var(--done); }
+  .rail { margin-left: 12px; border-left: 2px solid var(--amber); }
+  .rail.ended { border-left: 2px dashed var(--gray); }
+  .elbow { margin-left: 12px; height: 34px; width: 16px; border-left: 2px solid var(--amber); border-bottom: 2px solid var(--amber); border-bottom-left-radius: 8px; }
+  .elbow.ended { border-left: 2px dashed var(--gray); border-bottom: 2px dashed var(--gray); }
+  .branch { margin: 14px 0 10px 28px; width: 222px; align-self: start; cursor: pointer; }
+  .branch.s-doing { border-color: var(--amber); } .branch.s-doing > .head .mark, .branch.s-doing .title { color: var(--amber); }
+  .branch.ended { border-style: dashed; border-color: var(--gray); } .branch.ended .title { color: var(--dim); font-weight: 500; }
+  .branch .shine { --c: var(--amber); --g: var(--amber-glow); }
+  .branch.current { box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 30%, transparent); }
+  .branch .here .t { color: var(--amber); } .branch .badge { background: var(--amber); }
+  .end { padding: 0 10px 8px; font-size: 12px; color: var(--dim); } .end b { color: var(--done); font-weight: 600; }
+  .run { border-bottom: 2px solid var(--done); height: 34px; }
+  .turn { margin-right: 21px; height: 34px; border-bottom: 2px solid var(--done); border-right: 2px solid var(--done); border-bottom-right-radius: 8px; width: 23px; }
+  .thru { margin-left: 21px; border-left: 2px solid var(--done); }
+  .goal { border: 2px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 10px 12px; width: 230px; }
+  .goal small { color: var(--dim); display: block; } .goal b { font-size: 15px; }
+  .badge.other { background: none; color: var(--accent); border: 1px solid var(--accent); }
+</style></head><body class="working"><header><h1>離職率の基礎分析</h1><span class="chip active">進行中</span><span class="meta"><span class="sess"><b>セッション1(S1)</b> 12/10 10:02〜</span><span class="sess"><b>セッション2(S2)</b> 12/11 09:15〜</span><span class="sess"><b>セッション3(S3)</b> 12/11 13:20〜</span></span><span class="meta">最後の更新 12/11 14:05</span><span class="tools"><button>全体を収める</button></span></header>
+<div class="now">S3: <span class="away">↳ 書き方の教訓の反映 › 手引きへの追記</span> · 作業中　　S2: <b>図の差し替え</b></div>
+<div class="legend"><span>✓ 完了</span><span>◐ 進行中</span><span>○ 未着手</span><span>– 見送り</span><span>上の列 = 本流(目標に必要な工程)</span><span>下に分かれた箱 = 枝(琥珀色: 進行中、点線: 終わった)</span><span>↱ と緑の線 = 本流に合流</span><span>S1 = セッション1(その行を進めたセッション)</span></div>
+<div id="scroll"><div id="track" style="grid-template-columns:250px 44px 250px 44px 250px 44px 250px 44px 250px 44px 250px"><div style="grid-column:1;grid-row:1;" class="cell"><div class="box step s-done"><div class="head"><span class="mark">✓</span><span class="title">データの確認</span><span class="count">2/2</span></div><div class="body"><ul class="items"><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">対象の確認</span></span><span class="sb">S1</span></div><div class="sub">3店舗を除外</div></div></li><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">集計の確認</span></span><span class="sb">S1</span></div><div class="sub">件数が元データと一致</div></div></li></ul></div></div><div class='drop ended'></div></div><div style="grid-column:2;grid-row:1;" class="gap"><div class="main passed"></div><div class=up></div></div><div style="grid-column:1;grid-row:2;" class="rail ended"></div><div style="grid-column:3;grid-row:1;" class="cell"><div class="box step s-done"><div class="head"><span class="mark">✓</span><span class="title">レポートv1</span><span class="count">2/2</span></div><div class="body"><ul class="items"><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">構成</span></span><span class="sb">S1</span></div><div class="sub">問い3つで構成</div></div></li><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">本文</span></span><span class="sb">S1</span></div><div class="sub">8ページ</div></div></li></ul></div></div><div class='drop ended'></div></div><div style="grid-column:4;grid-row:1;" class="gap"><div class="main passed"></div></div><div style="grid-column:5;grid-row:1;" class="cell"><div class="box step s-done"><div class="head"><span class="mark">✓</span><span class="title">レビュー</span><span class="count"></span></div><div class="body"><div class=sub>12件の指摘を整理</div></div></div><div class='drop '></div></div><div style="grid-column:6;grid-row:1;" class="gap"><div class="main passed"></div><div class=up></div></div><div style="grid-column:5;grid-row:2;" class="rail "></div><div style="grid-column:5;grid-row:3;" class="rail ended"></div><div style="grid-column:7;grid-row:1;" class="cell"><div class="box step s-doing"><div class="head"><span class="mark">◐</span><span class="title">レポートv2</span><span class="count">1/2</span></div><div class="body"><ul class="items"><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">指摘の反映</span></span><span class="sb">S2</span></div><div class="sub">12件のうち10件を反映</div></div></li><li class="s-doing "><span class="mark">◐</span><div style="flex:1"><div class="t"><span class="tt"><span class="">図の差し替え</span><span class='badge other'>S2 いま</span></span><span class="sb">S2</span></div><div class="sub">条件: 図4枚が新しい集計になっている</div></div></li></ul></div></div></div><div style="grid-column:8;grid-row:1;" class="gap"><div class="main "></div></div><div style="grid-column:9;grid-row:1;" class="cell"><div class="box step s-todo"><div class="head"><span class="mark">○</span><span class="title">部会の資料</span><span class="count"></span></div><div class="body"><div class=sub>条件: 資料を配布している</div></div></div></div><div style="grid-column:10;grid-row:1;" class="gap"><div class="main "></div></div><div style="grid-column:11;grid-row:1;" class="cell"><div class="goal"><small>◎ 目標</small><b>部会で使えるレポートがある</b><small>本流 3/5</small></div></div><div style="grid-column:1;grid-row:2;" class="elbow ended"></div><div style="grid-column:1;grid-row:2;" class="box branch s-done ended "><div class="head"><span class="mark">↱</span><span class="title"><span class="">指標の定義の見直し</span></span><span class="count"></span><span class="sb">S1</span></div><div class="end"><b>↱ 「レポートv1」に合流</b><br>離職率の分母を期首の人数に統一</div></div><div style="grid-column:2;grid-row:2;" class="turn"></div><div style="grid-column:1;grid-row:3;" class="elbow ended"></div><div style="grid-column:1;grid-row:3;" class="box branch s-done ended "><div class="head"><span class="mark">✓</span><span class="title"><span class="">3月の欠損の調査</span></span><span class="count"></span><span class="sb">S1</span></div><div class="end">✓ 結論だけ残して終わり<br>入力漏れ。3月を除いて集計</div></div><div style="grid-column:3;grid-row:2;" class="elbow ended"></div><div style="grid-column:3;grid-row:2;" class="box branch s-done ended "><div class="head"><span class="mark">↱</span><span class="title"><span class="">店舗別の深掘り</span></span><span class="count">2/2</span><span class="sb">S1</span></div><div class=body><ul class="items"><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">追加の集計</span></span><span class="sb">S1</span></div><div class="sub">12店舗を集計</div></div></li><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">図の作成</span></span><span class="sb">S1</span></div><div class="sub">図2枚</div></div></li></ul></div><div class="end"><b>↱ 「レポートv2」に合流</b><br>上位3店舗の図をv2に使う</div></div><div style="grid-column:4;grid-row:2;" class="run"></div><div style="grid-column:5;grid-row:2;" class="run"></div><div style="grid-column:6;grid-row:2;" class="turn"></div><div style="grid-column:5;grid-row:3;" class="elbow "></div><div style="grid-column:5;grid-row:3;" class="box branch s-doing  current"><div class="head"><span class="mark">◐</span><span class="title"><span class="shine">書き方の教訓の反映</span></span><span class="count">1/2</span><span class="sb">S3</span></div><div class=body><ul class="items"><li class="s-done "><span class="mark">✓</span><div style="flex:1"><div class="t"><span class="tt"><span class="">教訓の整理</span></span><span class="sb">S3</span></div><div class="sub">5件に整理</div></div></li><li class="s-doing here"><span class="mark">◐</span><div style="flex:1"><div class="t"><span class="tt"><span class="shine">手引きへの追記</span><span class=badge>S3 いま</span></span><span class="sb">S3</span></div><div class="sub">条件: 手引きに5件が入っている</div></div></li></ul></div></div><div style="grid-column:5;grid-row:4;" class="elbow ended"></div><div style="grid-column:5;grid-row:4;" class="box branch s-skipped ended "><div class="head"><span class="mark">–</span><span class="title"><span class="">人数で見せる別案</span></span><span class="count"></span><span class="sb">S2</span></div><div class="end">– 見送り<br>率のほうが店舗を比較しやすい</div></div></div></div>
+<section id="log"><h2>経路 <span>新しい順</span></h2><table><tr><td class="at">12/11 14:05</td><td><span class="sb">S3</span></td><td>開始</td><td>手引きへの追記</td><td class="note"></td></tr><tr><td class="at">12/11 13:22</td><td><span class="sb">S3</span></td><td>移動</td><td>書き方の教訓の反映</td><td class="note">本流から枝へ。目標のレポートには要らないため</td></tr><tr><td class="at">12/11 11:40</td><td><span class="sb">S1</span></td><td>合流</td><td>店舗別の深掘り</td><td class="note">上位3店舗の図をv2に使う</td></tr></table></section></body></html>
