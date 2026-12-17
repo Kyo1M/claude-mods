@@ -10,12 +10,12 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { FlowMapFault, FlowMapLink, FlowMapMove, FlowMapSelection, FlowMapView } from '../types'
 import { addedPaths, fromWrite, isPlanDoc, newArtifacts, parseExtensions, parseFlowDirs, prUrls, relativeInRoot } from './detect'
 import type { DetectOptions } from './detect'
-import { addAutoArtifacts, applyMark, checkArtifacts, applySet, createFlow, DETOUR_KINDS, isoLocal, isValidName, logSkill, MARK_EVENTS, readFlow, touchSession, writeFlow } from './flow'
-import type { Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
-import { artifactAskText, autoCreateText, chooseText, contextText, initPromptText, reminderText, STALE_TURNS, statusText } from './summary'
+import { addAutoArtifacts, applyMark, checkArtifacts, applySet, artifactTargets, createFlow, currentOf, isoLocal, isValidName, logSkill, MARK_EVENTS, newIdsIn, readFlow, splitBranch, touchSession, writeFlow } from './flow'
+import type { Accepted, Artifact, ArtifactInput, Context, Flow, MarkInput, Outcome, SetInput, StepInput } from './flow'
+import { artifactAskText, autoCreateText, branchNotice, BRANCH_RULES, chooseText, contextText, initPromptText, otherPlaces, reminderText, STALE_TURNS, startText, statusText } from './summary'
 import { currentTarget, graphHeight, graphModel, stepIndex } from './layout'
 import { dataText, FRAME_VERSION, frameHtml, homeBase, pageBody, pageDir, parseData, peekFrame, sameData, withWorking } from './page'
-import type { PageData } from './page'
+import type { PageBody, PageData } from './page'
 import { drawBand, drawLine, drawPane, COLOR } from './view'
 import type { MoveButton } from './view'
 
@@ -23,7 +23,7 @@ const PANE = 'flow-map'
 
 const stLink = atom({ plugin: 'flow-map', key: 'link' } as const, null, { shape: 'link-1' })
 const stRoot = atom({ plugin: 'flow-map', key: 'root' } as const, '')
-const stView = atom({ plugin: 'flow-map', key: 'view' } as const, { kind: 'none' }, { shape: 'view-1' })
+const stView = atom({ plugin: 'flow-map', key: 'view' } as const, { kind: 'none' }, { shape: 'view-2' })
 const stTold = atom({ plugin: 'flow-map', key: 'told' } as const, '')
 const stPending = atom({ plugin: 'flow-map', key: 'pending' } as const, [])
 const stTurns = atom({ plugin: 'flow-map', key: 'turns' } as const, 0)
@@ -33,6 +33,7 @@ const stDetecting = atom({ plugin: 'flow-map', key: 'detecting' } as const, fals
 const stAutoAsked = atom({ plugin: 'flow-map', key: 'autoAsked' } as const, false)
 const stBaseline = atom({ plugin: 'flow-map', key: 'baseline' } as const, [])
 const stPicked = atom({ plugin: 'flow-map', key: 'picked' } as const, [])
+const stMoved = atom({ plugin: 'flow-map', key: 'moved' } as const, false)
 const stWorking = atom({ plugin: 'flow-map', key: 'working' } as const, false)
 const stBaselineReady = atom({ plugin: 'flow-map', key: 'baselineReady' } as const, false)
 const stSelected = atom({ plugin: 'flow-map', key: 'selected' } as const, { kind: 'none' }, { shape: 'selected-1' })
@@ -46,26 +47,34 @@ const POLL_MS = 3000
 const MARK_SCHEMA = {
   type: 'object',
   properties: {
-    event: { type: 'string', enum: [...MARK_EVENTS], description: '出来事。start(行を始める・前の行に戻る)、done(終えた)、skip(見送る)、reopen(やり直す)、detour_open(元の行から外れる作業を始める)、detour_close(横道を終えて戻る)、artifact_add・artifact_remove(成果物を足す・外す)' },
-    target: { type: 'string', description: '行(項目か、項目を持たない工程)か横道の id。detour_open では横道を開く行で、省くと現在の行' },
-    note: { type: 'string', description: '何をしたか・理由。skip では必須。done は成果物が無いとき必須' },
+    event: {
+      type: 'string',
+      enum: [...MARK_EVENTS],
+      description: '出来事。start(行か枝を始める・前の行に戻る)、done(終えた)、skip(見送る)、reopen(やり直す)、artifact_add・artifact_remove(成果物を足す・外す)',
+    },
+    target: { type: 'string', description: '行(項目か、項目を持たない工程)か枝の id。項目を持つ枝は、作業する項目に start し、終えるときは枝の id に done・skip を申告する。成果物の申告では、項目を持つ工程の id も書ける' },
+    note: { type: 'string', description: '何をしたか・結論・理由。skip と、枝の done では必須。行の done は成果物が無いとき必須' },
     artifacts: {
       type: 'array',
       description: '成果物。リポジトリのルートからの相対パス(path)か URL(url)',
       items: { type: 'object', properties: { path: { type: 'string' }, url: { type: 'string' }, label: { type: 'string' } } },
     },
-    detour: {
+    to: { type: 'string', description: '枝を done にするときの合流先(結果を使う本流の工程の id)。省くと、結論だけ残して終わり' },
+    branch: {
       type: 'object',
-      description: 'detour_open で必須。横道の題と種類',
-      properties: { title: { type: 'string' }, kind: { type: 'string', enum: [...DETOUR_KINDS], description: 'data(データの異常)・question(新しい問い)・design(設計への戻り)・review(確認・レビュー)・other' } },
-      required: ['title', 'kind'],
+      description: 'target の id がまだ無いときに、その id で枝を作ってから申告を当てる。start・done・skip で使える。終わった後の記録にも使える',
+      properties: {
+        title: { type: 'string', description: '枝の題' },
+        from: { type: 'string', description: '分かれた元の、本流の工程か項目の id' },
+        done_when: { type: 'string', description: '何が出たら完了か 1 行で' },
+      },
+      required: ['title', 'from'],
     },
-    result: { type: 'string', description: 'detour_close で必須。横道の結果' },
   },
-  required: ['event'],
+  required: ['event', 'target'],
 }
 
-const ROW_SCHEMA = {
+const ITEM_SCHEMA = {
   type: 'object',
   properties: {
     id: { type: 'string', description: '半角の英小文字・数字・-。フローの中で重複させない' },
@@ -81,13 +90,26 @@ const SET_SCHEMA = {
   properties: {
     name: { type: 'string', description: 'フローを作るときだけ。ファイル名の <名前>(半角の英小文字・数字・-)' },
     title: { type: 'string', description: 'フローの題。作るときは必須' },
+    goal: { type: 'string', description: '目標。成果物の版ではなく、何のための作業かを 1 行で。作るときは必須。変更は先にユーザーに確認する' },
     source: { type: 'string', description: '元の文書のパス' },
     status: { type: 'string', enum: ['active', 'closed'], description: 'closed でフローをやめる、active で戻す' },
     steps: {
       type: 'array',
-      description: '追加・変更する工程だけを渡す。同じ id は題と完了条件を直し、状態・成果物・横道は残す',
-      items: { ...ROW_SCHEMA, properties: { ...ROW_SCHEMA.properties, items: { type: 'array', items: ROW_SCHEMA } } },
+      description: '追加・変更・移動する工程だけを渡す。同じ id は題と完了条件を直し、状態・成果物は残す',
+      items: {
+        ...ITEM_SCHEMA,
+        properties: {
+          ...ITEM_SCHEMA.properties,
+          from: {
+            type: 'string',
+            description:
+              '空文字は本流、id はその行(本流の工程か項目)から分かれる枝。すでにあるフローに新しい工程を追加するときは必須。すでにある工程に渡すと本流と枝の間を移す。項目を枝にするときは、項目の id と from をこの並びに書く',
+          },
+          items: { type: 'array', items: ITEM_SCHEMA },
+        },
+      },
     },
+    split: { type: 'string', description: '大きくなった枝を別のフローに分けるときの、元の枝の id。新しいフローの name・title・goal・steps と一緒に渡す。先にユーザーに確認する' },
     note: { type: 'string', description: '変更の理由。経路に残す' },
   },
 }
@@ -140,6 +162,11 @@ async function ctxOf($: EngineInterface): Promise<Context> {
   return { now: isoLocal(await $.clock.now()), session: id.slice(0, 8), full: id }
 }
 
+/** このセッションの ID の先頭 8 桁と、今の時刻。現在地とほかのセッションの印を決めるのに使う */
+async function here($: EngineInterface): Promise<{ session: string; now: number }> {
+  return { session: await shortId($), now: await $.clock.now() }
+}
+
 const abs = (root: string, file: string) => `${root}/${file}`
 
 async function workRoot($: EngineInterface): Promise<string> {
@@ -184,20 +211,18 @@ async function registerTools($: EngineInterface): Promise<void> {
   if (disposers.length > 0) return
   const set = await $.tool.register({
     name: 'flow_set',
-    description:
-      '作業のフロー(工程→項目の 2 階層)を作る、工程や項目を追加する、題や完了条件を直す、フローをやめる・戻す。作るときは name・title・steps を渡す。更新では変える工程だけを渡す。結果に更新後の現在地を返す。',
+    description: `作業のフロー(目標と、本流の工程・枝、その下の項目)を作る、工程や項目を追加する、題・完了条件・目標を直す、本流と枝の間を移す、フローをやめる・戻す。作るときは name・title・goal・steps を渡す。更新では変える工程だけを渡す。結果に更新後の現在地を返す。\n\n${BRANCH_RULES}`,
     inputSchema: SET_SCHEMA,
     isDeferred: false,
-    whenToUse: 'フローを作るとき、計画に無い工程・項目が要るとき、題や完了条件を直すとき、作業をやめる・再開するとき',
+    whenToUse: 'フローを作るとき、計画に無い工程・項目が要るとき、題・完了条件・目標を直すとき、本流と枝の間を移すとき、作業をやめる・再開するとき',
     title: 'フローの更新',
   })
   const mark = await $.tool.register({
     name: 'flow_mark',
-    description:
-      '作業のフローの行(項目か、項目を持たない工程)と横道の状態を申告する。行を始めるとき(start)、終えたとき(done)、元の行から外れる作業を始めるとき(detour_open)、戻るとき(detour_close)に呼ぶ。結果に更新後の現在地を返す。',
+    description: `作業のフローの行(項目か、項目を持たない工程)と枝の状態を申告する。行を始めるとき(start)、終えたとき(done)、目標に要らない作業に分かれるとき(branch を付けた start)、枝を終えるとき(枝の id に done。結果を本流で使うなら to)に呼ぶ。結果に更新後の現在地を返す。\n\n${BRANCH_RULES}`,
     inputSchema: MARK_SCHEMA,
     isDeferred: false,
-    whenToUse: '行を始める・終える・見送る・やり直すとき、データの異常の調査や設計への戻りなど元の行から外れる作業を始める・終えるとき、成果物を記録するとき',
+    whenToUse: '行を始める・終える・見送る・やり直すとき、それた議論・別案・派生した作業など目標に要らない作業に分かれるときと、それを終えるとき、成果物を記録するとき',
     title: 'フローの申告',
   })
   disposers = [set.dispose, mark.dispose]
@@ -213,6 +238,21 @@ async function dropTools(): Promise<void> {
 async function hasConversation($: EngineInterface): Promise<boolean> {
   const rows = await $.session.messages().catch(() => [])
   return rows.length > 0
+}
+
+/** Claude 向けの現在地の要約と、伝えた内容の比較に使うキー */
+async function summaryOf($: EngineInterface, flow: Flow, file: string): Promise<{ text: string; key: string }> {
+  const { session, now } = await here($)
+  return { text: contextText(flow, file, session, otherPlaces(flow, session, now)), key: toldKey(flow, file, session) }
+}
+
+/**
+ * 伝えた内容の比較に使うキー。ほかのセッションの現在地だけが変わったときに伝え直さないよう、現在地の一覧を入れない。
+ * 自分の行がまだ無い間の現在地はフローの current(最後に申告したセッションの現在地)なので、これも除く
+ */
+function toldKey(flow: Flow, file: string, session: string): string {
+  const isRecorded = flow.sessions.some(s => s.id === session && s.current !== undefined)
+  return contextText(isRecorded ? flow : { ...flow, current: '' }, file, session)
 }
 
 async function addPending($: EngineInterface, text: string): Promise<void> {
@@ -232,12 +272,12 @@ async function attach($: EngineInterface, file: string, flow: Flow, tell: 'conte
   pageAt = { root, file }
   await pageFlowChanged($, file, flow, version)
   await registerTools($)
-  const text = contextText(flow, file)
+  const { text, key } = await summaryOf($, flow, file)
   const told = await read($, stTold)
   // 再読み込みのように、伝えた内容が変わっていなければ伝え直さない
-  if (told === text) return
+  if (told === key) return
   if (tell === 'pending') await addPending($, text)
-  await update($, stTold, () => (tell === 'context' ? '' : text))
+  await update($, stTold, () => (tell === 'context' ? '' : key))
 }
 
 async function detach($: EngineInterface, view: FlowMapView): Promise<void> {
@@ -357,6 +397,7 @@ async function reload($: EngineInterface): Promise<Flow | undefined> {
     // 読んでいる間に別のフローへの接続や /flow off があったときは、その結果を上書きしない
     if (JSON.stringify(loaded.flow) !== JSON.stringify(view.flow)) {
       await update($, stView, (now): FlowMapView => (sameFile(now, view.file) ? { kind: 'connected', file: view.file, flow: loaded.flow } : now))
+      await noteMove($, view.flow, loaded.flow)
       await pageFlowChanged($, view.file, loaded.flow, loaded.version)
     }
     return loaded.flow
@@ -369,9 +410,15 @@ async function reload($: EngineInterface): Promise<Flow | undefined> {
   return undefined
 }
 
+/** ターンの中でこのセッションの現在地が変わったことを控える(ターンの終わりに拾ったファイルの付け先が決まらないため) */
+async function noteMove($: EngineInterface, before: Flow, after: Flow): Promise<void> {
+  const session = await shortId($)
+  if (currentOf(before, session) !== currentOf(after, session)) await update($, stMoved, () => true)
+}
+
 const sameFile = (view: FlowMapView, file: string) => view.kind === 'connected' && view.file === file
 
-type Written = { ok: true; flow: Flow; outcome: Outcome } | { ok: false; reason: string; flow?: Flow }
+type Written = { ok: true; flow: Flow; outcome: Accepted } | { ok: false; reason: string; flow?: Flow }
 
 /** フローを更新して書く。読んだときの版を条件にし、外れたら読み直して当て直す(3 回まで) */
 function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcome): Promise<Written> {
@@ -403,6 +450,7 @@ function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcom
         version = written.version
       }
       await update($, stView, (): FlowMapView => ({ kind: 'connected', file: view.file, flow: outcome.flow }))
+      await noteMove($, loaded.flow, outcome.flow)
       await pageFlowChanged($, view.file, outcome.flow, version)
       return { ok: true, flow: outcome.flow, outcome }
     }
@@ -439,7 +487,10 @@ async function declared($: EngineInterface, flow: Flow): Promise<void> {
   await update($, stMarkedTurn, () => true)
   await update($, stNudged, () => false)
   const view = await read($, stView)
-  if (view.kind === 'connected') await update($, stTold, () => contextText(flow, view.file))
+  if (view.kind === 'connected') {
+    const key = toldKey(flow, view.file, await shortId($))
+    await update($, stTold, () => key)
+  }
   if (await read($, stDetecting)) return
   await update($, stDetecting, () => true)
   const files = await snapshot($)
@@ -453,12 +504,22 @@ async function attachFound($: EngineInterface, found: ArtifactInput[]): Promise<
   if (found.length === 0) return true
   const written = await commit($, (flow, ctx) => addAutoArtifacts(flow, found, ctx))
   if (written.ok) return true
-  if (written.reason === '現在地が空です') {
-    await addPending($, artifactAskText(found.map(a => a.path ?? a.url ?? '')))
-    return true
-  }
+  if (written.reason === '現在地が空です') return askFound($, found)
   // 付いている・フローが終了しているときは拾い直さない。書けなかったときは次のターンで拾い直す
   return written.reason === 'すでに付いています' || written.reason === 'フローは終了しています'
+}
+
+/**
+ * 拾った成果物の付け先が決まらないとき(現在地が空、ターンの中で現在地が変わった)に、次のプロンプトで Claude に申告を頼む。
+ * Claude がすでにどこかの行に申告したものは除く
+ */
+async function askFound($: EngineInterface, found: ArtifactInput[]): Promise<boolean> {
+  const view = await read($, stView)
+  if (view.kind !== 'connected' || view.flow.status === 'closed') return true
+  const known = artifactTargets(view.flow)
+  const rest = found.map(a => a.path ?? a.url ?? '').filter(target => !known.has(target))
+  if (rest.length > 0) await addPending($, artifactAskText(rest))
+  return true
 }
 
 async function isDetecting($: EngineInterface): Promise<boolean> {
@@ -477,18 +538,18 @@ const artifactList = (value: unknown): ArtifactInput[] | undefined =>
     : undefined
 const rowInput = (value: unknown) => {
   const row = (value ?? {}) as Record<string, unknown>
-  return { id: text(row.id), title: text(row.title), done_when: text(row.done_when), after: text(row.after) }
+  return { id: text(row.id), title: text(row.title), done_when: text(row.done_when), after: text(row.after), from: text(row.from) }
 }
 
 function markInput(e: Record<string, unknown>): MarkInput {
-  const detour = e.detour && typeof e.detour === 'object' ? (e.detour as Record<string, unknown>) : undefined
+  const branch = e.branch && typeof e.branch === 'object' ? (e.branch as Record<string, unknown>) : undefined
   return {
     event: text(e.event) ?? '',
     target: text(e.target),
     note: text(e.note),
     artifacts: artifactList(e.artifacts),
-    detour: detour ? { title: text(detour.title), kind: text(detour.kind) } : undefined,
-    result: text(e.result),
+    to: text(e.to),
+    branch: branch ? { title: text(branch.title), from: text(branch.from), done_when: text(branch.done_when) } : undefined,
   }
 }
 
@@ -496,7 +557,16 @@ function setInput(e: Record<string, unknown>): SetInput {
   const steps: StepInput[] | undefined = Array.isArray(e.steps)
     ? e.steps.map(step => ({ ...rowInput(step), items: Array.isArray((step as Record<string, unknown>)?.items) ? ((step as Record<string, unknown>).items as unknown[]).map(rowInput) : undefined }))
     : undefined
-  return { name: text(e.name)?.trim(), title: text(e.title), source: text(e.source), status: text(e.status), steps, note: text(e.note) }
+  return {
+    name: text(e.name)?.trim(),
+    title: text(e.title),
+    goal: text(e.goal),
+    source: text(e.source),
+    status: text(e.status),
+    steps,
+    split: text(e.split)?.trim() || undefined,
+    note: text(e.note),
+  }
 }
 
 /** パスを、作業ツリーのルートからの相対パスにそろえる(絶対パスで申告されたとき) */
@@ -506,17 +576,21 @@ async function relativeArtifacts($: EngineInterface, list: readonly ArtifactInpu
   return list.map(a => (a.path?.startsWith('/') ? { ...a, path: relativeInRoot(a.path, root) ?? a.path } : a))
 }
 
-const accepted = (flow: Flow, extra = '') => ({ result: `受け付けました。${extra}\n${statusText(flow)}` })
-const refused = (reason: string, flow: Flow | undefined) => ({ result: `受け付けませんでした: ${reason}${flow ? `\n${statusText(flow)}` : ''}` })
+async function status($: EngineInterface, flow: Flow): Promise<string> {
+  const { session, now } = await here($)
+  return statusText(flow, session, otherPlaces(flow, session, now))
+}
+
+const accepted = async ($: EngineInterface, flow: Flow, extra = '') => ({ result: `受け付けました。${extra}\n${await status($, flow)}` })
+const refused = async ($: EngineInterface, reason: string, flow?: Flow) => ({ result: `受け付けませんでした: ${reason}${flow ? `\n${await status($, flow)}` : ''}` })
 
 async function handleMark($: EngineInterface, e: Record<string, unknown>) {
   const input = markInput(e)
   input.artifacts = await relativeArtifacts($, input.artifacts)
   const written = await commit($, (flow, ctx) => applyMark(flow, input, ctx))
-  if (!written.ok) return refused(written.reason, written.flow)
+  if (!written.ok) return refused($, written.reason, written.flow)
   await declared($, written.flow)
-  const detourId = written.outcome.ok ? written.outcome.detourId : undefined
-  return accepted(written.flow, detourId ? `横道の id は ${detourId}。` : '')
+  return accepted($, written.flow, branchNotice(written.flow, written.outcome.achieved === true, written.outcome.openBranches ?? []))
 }
 
 async function handleSet($: EngineInterface, e: Record<string, unknown>) {
@@ -525,28 +599,45 @@ async function handleSet($: EngineInterface, e: Record<string, unknown>) {
   const name = input.name
   const isUpdate = view.kind === 'connected' && (name === undefined || name === '' || view.file.endsWith(`/${name}.flow.yaml`))
   if (isUpdate) {
-    const written = await commit($, (flow, ctx) => applySet(flow, input, ctx))
-    if (!written.ok) return refused(written.reason, written.flow)
+    if (input.split) return refused($, 'split は、新しいフローの name・title・goal・steps と一緒に書く', view.flow)
+    // 呼び出しの時点で無かった id。書く直前に読み直した内容にあれば、ほかのセッションが先に追加したもの
+    const added = newIdsIn(view.flow, input)
+    const written = await commit($, (flow, ctx) => applySet(flow, input, ctx, added))
+    if (!written.ok) return refused($, written.reason, written.flow)
     await declared($, written.flow)
-    return accepted(written.flow)
+    return accepted($, written.flow)
   }
-  if (!name) return refused('フローを作るときは name を書く', undefined)
-  if (!isValidName(name)) return refused(`name は半角の英小文字・数字・- で、init・off・web 以外(${name})`, undefined)
+  if (!name) return refused($, 'フローを作るときは name を書く')
+  if (!isValidName(name)) return refused($, `name は半角の英小文字・数字・- で、init・off・web 以外(${name})`)
   const root = await read($, stRoot)
   for (const dir of cfg.flowDirs) {
     const exists = await $.fs.exists(abs(root, `${dir}/${name}.flow.yaml`)).catch(() => false)
-    if (exists) return refused(`同じ名前のフロー ${dir}/${name}.flow.yaml があります。別の name を付けるか、/flow ${name} で接続してから更新する`, undefined)
+    if (exists) return refused($, `同じ名前のフロー ${dir}/${name}.flow.yaml があります。別の name を付けるか、/flow ${name} で接続してから更新する`)
   }
   const ctx = await ctxOf($)
+  const split = input.split
+  if (split !== undefined) {
+    // 新しいファイルを作る前に、元の枝が終わっていない枝かを確認する
+    const origin = await serial(() => reload($))
+    if (!origin) return refused($, 'split は、元のフローに接続しているときに使う')
+    const check = splitBranch(origin, split, name, ctx)
+    if (!check.ok) return refused($, check.reason, origin)
+  }
   const made = createFlow(input, ctx)
-  if (!made.ok) return refused(made.reason, undefined)
+  if (!made.ok) return refused($, made.reason)
   const file = `${cfg.flowDirs[0] ?? 'docs/flows'}/${name}.flow.yaml`
   const written = await $.fs.write(abs(root, file), writeFlow(made.flow), { ifVersion: 0 })
-  if (!written.isSet) return refused(`同じ名前のフロー ${file} があります`, undefined)
+  if (!written.isSet) return refused($, `同じ名前のフロー ${file} があります`)
+  if (split !== undefined) {
+    const ended = await commit($, (flow, now) => splitBranch(flow, split, name, now))
+    if (!ended.ok) return refused($, `${file} は作りましたが、元の枝 ${split} を見送りにできませんでした(${ended.reason})`, ended.flow)
+    await declared($, ended.flow)
+    return accepted($, ended.flow, `${file} を作り、元の枝 ${split} を見送りにしました。このセッションの接続は元のフローのままです。`)
+  }
   await setLink($, { mode: 'connected', file })
   await attach($, file, made.flow, 'told', written.version)
   await declared($, made.flow)
-  return accepted(made.flow, `${file} を作り、このセッションを接続しました。`)
+  return accepted($, made.flow, `${file} を作り、このセッションを接続しました。`)
 }
 
 async function connectTo($: EngineInterface, root: string, file: string) {
@@ -556,7 +647,7 @@ async function connectTo($: EngineInterface, root: string, file: string) {
   await setLink($, { mode: 'connected', file })
   await attach($, file, loaded.flow, 'told', loaded.version)
   await $.ui.open({ id: PANE, title: loaded.flow.title })
-  const summary = contextText(loaded.flow, file)
+  const { text: summary } = await summaryOf($, loaded.flow, file)
   return { text: `フロー「${loaded.flow.title}」(${file})に接続しました。`, context: [summary] }
 }
 
@@ -633,12 +724,14 @@ async function writePageAt($: EngineInterface, base: string, req: PageRequest): 
     const existing = read.data
     // 新しい版の mod が書いたページには書かない
     if (read.frame !== undefined && read.frame > FRAME_VERSION) return { kind: 'newer', html }
-    let body: Pick<PageData, 'title' | 'header' | 'now' | 'graph' | 'log' | 'sessions'> | undefined = existing
-    if (req.flow && (req.flow.replace || !existing)) {
+    // 古い枠のページ。新しい枠に古い版の HTML を残さないよう、最新のフローから作り直せるときだけ書く
+    const isOutdated = read.frame !== undefined && read.frame < FRAME_VERSION
+    let body: PageBody | undefined = isOutdated ? undefined : existing
+    if (req.flow && (req.flow.replace || !body)) {
       // 古い写しで、ほかのセッションが書いた新しい図を戻さない(新しい内容は 3 秒おきの読み直しが拾う)
       const flowStat = await $.fs.stat(abs(req.root, req.file)).catch(() => undefined)
       const fresh = req.flow.version === undefined || flowStat?.version === undefined || flowStat.version === req.flow.version
-      if (fresh || !existing) body = pageBody(req.flow.flow, req.root, req.file)
+      if (fresh || (!existing && !isOutdated)) body = pageBody(req.flow.flow, req.root, req.file)
     }
     if (!body) return { kind: 'skipped' }
     const now = await $.clock.now()
@@ -651,10 +744,11 @@ async function writePageAt($: EngineInterface, base: string, req: PageRequest): 
       written: isoLocal(now),
       title: body.title,
       header: body.header,
-      now: body.now,
       graph: body.graph,
       log: body.log,
       sessions: body.sessions,
+      places: body.places,
+      current: body.current,
       working,
     }
     const frameStat = await $.fs.stat(html).catch(() => undefined)
@@ -790,7 +884,8 @@ async function openArtifact($: EngineInterface, artifact: Artifact): Promise<voi
  * fullscreen でない表示(マウスが届かない)では、動かした先の工程(現在地なら現在地の箱)を選ぶ
  */
 async function moveGraph($: EngineInterface, button: MoveButton, flow: Flow, graphHeight: number, selects: boolean): Promise<void> {
-  const model = graphModel(flow)
+  const { session, now } = await here($)
+  const model = graphModel(flow, session, now)
   const target = currentTarget(model)
   // 通し番号は書く時点の値から進める(続けて押したときに 1 回分が消えないように)
   let move: { kind: 'current' } | { kind: 'step'; step: string } | { kind: 'scroll'; rows: number }
@@ -848,10 +943,8 @@ async function afterTurn($: EngineInterface): Promise<void> {
   const picked = new Set(await read($, stPicked))
   const found = newArtifacts(baseline, files, await detectOptions($), picked)
   await update($, stPicked, () => [])
-  const recorded = await attachFound(
-    $,
-    found.map(path => ({ path })),
-  )
+  const artifacts = found.map(path => ({ path }))
+  const recorded = (await read($, stMoved)) ? await askFound($, artifacts) : await attachFound($, artifacts)
   await update($, stBaseline, () => (recorded ? files : files.filter(f => !found.includes(f))))
 }
 
@@ -907,15 +1000,15 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
   const extra: string[] = []
   const now = await read($, stView)
   if (flow && now.kind === 'connected') {
-    const summary = contextText(flow, now.file)
+    const { text: summary, key } = await summaryOf($, flow, now.file)
     const told = await read($, stTold)
-    if (told !== '' && told !== summary) {
+    if (told !== '' && told !== key) {
       extra.push(summary)
-      await update($, stTold, () => summary)
+      await update($, stTold, () => key)
     }
     // 促すのは、このセッションで申告を始めた後だけ(別件のセッションでは促さない)
     if ((await read($, stDetecting)) && (await read($, stTurns)) >= STALE_TURNS && !(await read($, stNudged))) {
-      extra.push(reminderText(flow))
+      extra.push(reminderText(flow, await shortId($)))
       await update($, stNudged, () => true)
     }
   }
@@ -924,7 +1017,10 @@ async function promptExtras($: EngineInterface): Promise<string[]> {
     for (const p of pending) if (!extra.includes(p)) extra.push(p)
     await update($, stPending, () => [])
     const latest = await read($, stView)
-    if (latest.kind === 'connected') await update($, stTold, () => contextText(latest.flow, latest.file))
+    if (latest.kind === 'connected') {
+      const key = toldKey(latest.flow, latest.file, await shortId($))
+      await update($, stTold, () => key)
+    }
   }
   return extra
 }
@@ -995,8 +1091,9 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     const view = await read($, stView)
     if (view.kind !== 'connected') return result
-    const summary = contextText(view.flow, view.file)
-    await update($, stTold, () => summary)
+    const { session, now } = await here($)
+    const summary = startText(view.flow, view.file, session, otherPlaces(view.flow, session, now))
+    await update($, stTold, () => toldKey(view.flow, view.file, session))
     return { ...result, blocks: [...result.blocks, { name: 'flowMap', text: summary }] }
   })
 
@@ -1009,6 +1106,7 @@ export const register: Register = (on, options) => {
 
   on('turn.start', async ($, e, next) => {
     const view = await read($, stView)
+    if (e.agentId === undefined) await update($, stMoved, () => false)
     if (e.agentId === undefined && view.kind === 'connected') {
       await update($, stWorking, () => true)
       // フックの答えを待たせない(待つと最初のリクエストが遅れる)
@@ -1030,10 +1128,10 @@ export const register: Register = (on, options) => {
   // ------------------------------------------------------------ ツール
 
   on('tool.call', { tool: 'mcp__flow-map__flow_mark' }, async ($, e) =>
-    handleMark($, e as unknown as Record<string, unknown>).catch((error: unknown) => refused(`フローを更新できませんでした(${String(error)})`, undefined)),
+    handleMark($, e as unknown as Record<string, unknown>).catch((error: unknown) => refused($, `フローを更新できませんでした(${String(error)})`)),
   )
   on('tool.call', { tool: 'mcp__flow-map__flow_set' }, async ($, e) =>
-    handleSet($, e as unknown as Record<string, unknown>).catch((error: unknown) => refused(`フローを更新できませんでした(${String(error)})`, undefined)),
+    handleSet($, e as unknown as Record<string, unknown>).catch((error: unknown) => refused($, `フローを更新できませんでした(${String(error)})`)),
   )
 
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
@@ -1135,7 +1233,7 @@ export const register: Register = (on, options) => {
     }
     // 「申告 N ターン前」は、このセッションで申告を始めた後だけ出す
     const turns = (await read($, stDetecting)) ? await read($, stTurns) : 0
-    return drawBand(els, { flow: view.flow, width: e.props.bodyColumns, turns, working: e.props.isWorking })
+    return drawBand(els, { flow: view.flow, session: await shortId($), width: e.props.bodyColumns, turns, working: e.props.isWorking })
   })
 
   // 図の部品から:押した箱と、ドラッグを終えたときの注目の工程
@@ -1184,10 +1282,14 @@ export const register: Register = (on, options) => {
     const view = await read($, stView)
     const fault = await read($, stFault)
     if (view.kind === 'connected') {
-      graphRowsAt = { top: HEADER_ROWS, rows: graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows) }
+      const { session, now } = await here($)
+      const height = graphHeight(graphModel(view.flow, session, now), e.props.bodyColumns, e.props.scroll.bodyRows)
+      graphRowsAt = { top: HEADER_ROWS, rows: height }
       return drawPane(els, {
         flow: view.flow,
         file: view.file,
+        session,
+        now,
         width: e.props.bodyColumns,
         rows: e.props.scroll.bodyRows,
         working: await read($, stWorking),
@@ -1204,7 +1306,7 @@ export const register: Register = (on, options) => {
         },
         onMove: button => {
           focusPane($, view.flow.title)
-          void moveGraph($, button, view.flow, graphHeight(graphModel(view.flow), e.props.bodyColumns, e.props.scroll.bodyRows), e.viewport?.isFullscreen === false)
+          void moveGraph($, button, view.flow, height, e.viewport?.isFullscreen === false)
         },
         onClose: () => {
           void $.ui.close({ id: PANE }).catch(() => undefined)

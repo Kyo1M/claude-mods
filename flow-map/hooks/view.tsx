@@ -6,11 +6,11 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { FlowMapMove, FlowMapSelection } from '../types'
-import { findDetour, findRow } from './flow'
-import type { Artifact, Detour, Flow, Item, LogEntry, Step } from './flow'
+import { branchesOf, currentOf, findRow, isAchieved, isBranch, isEnded, titleOf } from './flow'
+import type { Artifact, Flow, Item, LogEntry, Step } from './flow'
 import { graphHeight, graphModel } from './layout'
 import { COLOR, STATUS_COLOR } from './palette'
-import { bandLeft, bandModel, EVENT_LABEL, itemCount, KIND_LABEL, MARK, sessionLabel, shortTime, STALE_TURNS } from './summary'
+import { bandBranches, bandLeft, bandModel, branchEnding, branchMark, EVENT_LABEL, goalText, itemCount, KIND_LABEL, MARK, sessionLabel, shortTime, STALE_TURNS, stepCount } from './summary'
 import type { Band } from './summary'
 
 export { COLOR } from './palette'
@@ -19,12 +19,13 @@ export type Els = Elements['terminal']
 
 // ---------------------------------------------------------------- 1 行表示
 
-export type BandArgs = { flow: Flow; width: number; turns: number; working: boolean }
+/** session は、このセッションの ID の先頭 8 桁 */
+export type BandArgs = { flow: Flow; session: string; width: number; turns: number; working: boolean }
 
 export function drawBand(els: Els, args: BandArgs): RenderElement {
   const { Box, Text, Client } = els
-  const band: Band = bandModel(args.flow, args.width, args.turns)
-  const glowOnDetour = band.detour !== undefined
+  const band: Band = bandModel(args.flow, args.session, args.width, args.turns)
+  const inBranch = band.lead !== undefined
 
   const left = band.steps ? (
     <Text wrap="truncate-end">
@@ -44,20 +45,18 @@ export function drawBand(els: Els, args: BandArgs): RenderElement {
   return (
     <Box flexDirection="row">
       {left}
+      {band.branches ? <Text color={COLOR.amber}>{bandBranches(band)}</Text> : null}
       <Text color={COLOR.gray}>{' │ いま: '}</Text>
+      {band.lead !== undefined ? <Text color={COLOR.amber}>{band.lead}</Text> : null}
       {band.current === undefined ? (
         <Text color={COLOR.gray}>(未選択)</Text>
-      ) : glowOnDetour ? (
-        <Text color={COLOR.accent} bold>
-          {band.current}
-        </Text>
       ) : (
-        <Client key="band-glow" module="./glow.tsx" props={{ text: band.current, active: args.working, base: COLOR.accent, highlight: COLOR.glow, bold: true }} />
+        <Client
+          key="band-glow"
+          module="./glow.tsx"
+          props={{ text: band.current, active: args.working, base: inBranch ? COLOR.amber : COLOR.accent, highlight: inBranch ? COLOR.amberGlow : COLOR.glow, bold: true }}
+        />
       )}
-      {band.detour !== undefined ? <Text color={COLOR.amber}>{' ↳ '}</Text> : null}
-      {band.detour !== undefined ? (
-        <Client key="band-glow-detour" module="./glow.tsx" props={{ text: band.detour, active: args.working, base: COLOR.amber, highlight: COLOR.amberGlow }} />
-      ) : null}
       {band.stale !== undefined && band.stale >= STALE_TURNS ? <Text color={COLOR.gray}>{` · 申告 ${band.stale}ターン前`}</Text> : null}
     </Box>
   )
@@ -80,6 +79,9 @@ export type MoveButton = 'prev' | 'current' | 'next' | 'up' | 'down'
 export type PaneArgs = {
   flow: Flow
   file: string
+  /** このセッションの ID の先頭 8 桁と、今の時刻(ほかのセッションの印の判定に使う) */
+  session: string
+  now: number
   width: number
   rows: number
   working: boolean
@@ -123,14 +125,9 @@ function logLine(flow: Flow, entry: LogEntry): string {
   return `${shortTime(entry.at)} ${sessionLabel(flow, entry.session)} ${EVENT_LABEL[entry.event]}  ${entry.title}${entry.note ? `(${entry.note})` : ''}`
 }
 
-function startedBy(flow: Flow, detour: Detour): string {
-  const opened = flow.log.find(entry => entry.event === 'detour_open' && entry.target === detour.id)
-  return opened ? `${sessionLabel(flow, opened.session)} で開始` : ''
-}
-
 /** 選んでいる箱の題(区切りの線に出す) */
 function selectionTitle(flow: Flow, selected: FlowMapSelection): string | undefined {
-  if (selected.kind === 'box') return findRow(flow, selected.id)?.step.title ?? findDetour(flow, selected.id)?.detour.title
+  if (selected.kind === 'box') return flow.steps.find(s => s.id === selected.id)?.title
   if (selected.kind === 'session') {
     const index = flow.sessions.findIndex(s => s.id === selected.id)
     return index < 0 ? undefined : `S${index + 1}`
@@ -161,13 +158,16 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       </Box>
     )
 
-  const detourLines = (detour: Detour, indent: string): RenderElement[] => {
-    const isOpen = detour.status === 'open'
-    const meta = [KIND_LABEL[detour.kind], startedBy(flow, detour)].filter(Boolean).join('・')
-    const out: RenderElement[] = [<Text color={isOpen ? COLOR.amber : COLOR.gray}>{`${indent}↳ ${detour.title}(${meta})`}</Text>]
-    if (!isOpen && detour.result) out.push(<Text color={COLOR.gray}>{`${indent}  → ${detour.result}`}</Text>)
-    const arts = artifactRow(detour.id, detour.artifacts, `${indent}  `)
-    if (arts) out.push(arts)
+  /** 工程の詳細に並べる枝。終わった枝は合流先・結論・理由、終わっていない枝は完了条件と項目の数 */
+  const branchLines = (branch: Step): RenderElement[] => {
+    const ended = isEnded(branch)
+    const ending = branchEnding(flow, branch).slice(2)
+    const count = itemCount(branch)
+    const out: RenderElement[] = [
+      <Text color={boxColor(branch)}>{`  ${branchMark(branch)} ${branch.title}${ended ? `  ${ending}` : count.total > 0 ? `  ${count.done}/${count.total}` : ''}`}</Text>,
+    ]
+    const note = rowNote(branch, '      ')
+    if (note) out.push(note)
     return out
   }
 
@@ -183,6 +183,22 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
     return [<Text bold>経路</Text>, ...lines.map(entry => gray(logLine(flow, entry)))]
   }
 
+  /** 工程の箱は状態の色、枝は進行中だけ琥珀色にする */
+  const boxColor = (step: Step) => (!isBranch(step) ? STATUS_COLOR[step.status] : step.status === 'doing' ? COLOR.amber : COLOR.gray)
+  const current = currentOf(flow, args.session)
+
+  const itemLines = (step: Step): RenderElement[] =>
+    step.items.flatMap(item => {
+      const color = isBranch(step) && item.status === 'doing' ? COLOR.amber : STATUS_COLOR[item.status]
+      const out: RenderElement[] = [<Text color={color} bold={item.id === current}>{`  ${MARK[item.status]} ${item.title}`}</Text>]
+      const note = rowNote(item, '      ')
+      if (note) out.push(note)
+      const arts = artifactRow(item.id, item.artifacts, '      ')
+      if (arts) out.push(arts)
+      return out
+    })
+  const rowsOf = (step: Step) => new Set([step.id, ...step.items.map(i => i.id)])
+
   const stepDetail = (step: Step): RenderElement[] => {
     const out: RenderElement[] = []
     const count = step.items.length > 0 ? itemCount(step) : undefined
@@ -195,34 +211,32 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
     if (note) out.push(note)
     const arts = artifactRow(step.id, step.artifacts, '  ')
     if (arts) out.push(arts)
-    for (const detour of step.detours) out.push(...detourLines(detour, '  '))
-    const targets = new Set<string>([step.id, ...step.detours.map(d => d.id)])
-    for (const item of step.items) {
-      targets.add(item.id)
-      for (const d of item.detours) targets.add(d.id)
-      out.push(<Text color={STATUS_COLOR[item.status]} bold={item.id === flow.current}>{`  ${MARK[item.status]} ${item.title}`}</Text>)
-      const itemNote = rowNote(item, '      ')
-      if (itemNote) out.push(itemNote)
-      const itemArts = artifactRow(item.id, item.artifacts, '      ')
-      if (itemArts) out.push(itemArts)
-      for (const detour of item.detours) out.push(...detourLines(detour, '    '))
-    }
-    return [...out, ...logFor(targets)]
+    out.push(...itemLines(step))
+    const branches = branchesOf(flow, step)
+    if (branches.length > 0) out.push(<Text bold>枝</Text>, ...branches.flatMap(branchLines))
+    return [...out, ...logFor(rowsOf(step))]
   }
 
-  const detourDetail = (detour: Detour, from: string): RenderElement[] => {
-    const isOpen = detour.status === 'open'
-    const meta = [`種類: ${KIND_LABEL[detour.kind]}`, `状態: ${isOpen ? '開いている' : '閉じた'}`, `外れた行: ${from}`, startedBy(flow, detour)].filter(Boolean).join(' · ')
+  const branchDetail = (branch: Step): RenderElement[] => {
+    const count = itemCount(branch)
+    const ended = isEnded(branch)
+    const meta = [
+      ended ? branchEnding(flow, branch) : branch.status === 'doing' ? '進行中' : '未着手',
+      `分かれた元: ${titleOf(flow, branch.from ?? '')}`,
+      ...(branch.kind ? [`種類: ${KIND_LABEL[branch.kind]}`] : []),
+    ].join(' · ')
     const out: RenderElement[] = [
-      <Text color={isOpen ? COLOR.amber : COLOR.gray} bold>
-        {`↳ ${detour.title}`}
+      <Text color={boxColor(branch)} bold>
+        {`${branchMark(branch)} ${branch.title}${count.total > 0 ? `  ${count.done}/${count.total}` : ''}`}
       </Text>,
       gray(`  ${meta}`),
     ]
-    if (detour.result) out.push(gray(`  結果: ${detour.result}`))
-    const arts = artifactRow(detour.id, detour.artifacts, '  ')
+    if (ended && branch.done_note) out.push(gray(`  ${branch.status === 'skipped' ? '理由' : '結論'}: ${branch.done_note}`))
+    const note = ended ? null : rowNote(branch, '  ')
+    if (note) out.push(note)
+    const arts = artifactRow(branch.id, branch.artifacts, '  ')
     if (arts) out.push(arts)
-    return [...out, ...logFor(new Set([detour.id]))]
+    return [...out, ...itemLines(branch), ...logFor(rowsOf(branch))]
   }
 
   const sessionDetail = (id: string): RenderElement[] => {
@@ -250,18 +264,21 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
       </Box>
     ))
 
+  const goalLine = (): RenderElement => {
+    const achieved = isAchieved(flow)
+    const count = stepCount(flow)
+    return <Text color={achieved ? COLOR.done : COLOR.accent}>{`${achieved ? '✓' : '◎'} ${goalText(flow)}  本流 ${count.done}/${count.total}`}</Text>
+  }
+
   let body: RenderElement[]
   const selected = args.selected
   if (selected.kind === 'box') {
-    const row = findRow(flow, selected.id)
-    const detour = findDetour(flow, selected.id)
-    if (row && !row.item) body = stepDetail(row.step)
-    else if (detour) body = detourDetail(detour.detour, detour.row.title)
+    const step = findRow(flow, selected.id)?.step
+    if (step?.id === selected.id) body = isBranch(step) ? branchDetail(step) : stepDetail(step)
     else body = [gray('選んだ箱が見つかりません')]
   } else if (selected.kind === 'session') body = sessionDetail(selected.id)
   else if (selected.kind === 'sessions') body = sessionList()
-  else body = [...flow.log].reverse().map(entry => gray(logLine(flow, entry)))
-  if (body.length === 0) body = [gray('経路はまだありません')]
+  else body = [goalLine(), ...(flow.log.length === 0 ? [gray('経路はまだありません')] : [...flow.log].reverse().map(entry => gray(logLine(flow, entry))))]
 
   // 見出し 1 行目:題、セッションの印、最後の更新
   const marks = sessionMarks(flow)
@@ -314,7 +331,7 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
     </Box>
   )
 
-  const model = graphModel(flow)
+  const model = graphModel(flow, args.session, args.now)
   const g = graphHeight(model, args.width, args.rows)
   const graph =
     args.fault !== undefined ? (

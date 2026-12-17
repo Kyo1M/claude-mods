@@ -958,9 +958,9 @@ export function addAutoArtifacts(flow: Flow, found: readonly ArtifactInput[], ct
   return finish({ ...flow, steps }, ctx, logs)
 }
 
-/** フローのどこかの行に付いている成果物のパス */
-export function artifactPaths(flow: Steps): Set<string> {
-  return new Set(flow.steps.flatMap(s => [s, ...s.items]).flatMap(r => r.artifacts.flatMap(a => (a.path === undefined ? [] : [a.path]))))
+/** フローのどこかの行に付いている成果物のパスと URL */
+export function artifactTargets(flow: Steps): Set<string> {
+  return new Set(flow.steps.flatMap(s => [s, ...s.items]).flatMap(r => r.artifacts.map(a => a.path ?? a.url ?? '')))
 }
 
 /** skill の起動を経路に残す */

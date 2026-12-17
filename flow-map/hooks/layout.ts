@@ -1,54 +1,57 @@
 /**
- * ペインの図の配置。工程の箱を左から右へ並べ、横道の箱を工程の下に枝分かれさせ、
+ * ペインの図の配置。本流の工程の箱を左から右へ並べ、右端に目標を置き、枝を分かれた元の工程の下に付けて、
  * セルの格子に置く。表示する範囲の切り出し、セルから箱を引く判定、図を動かす位置の計算もここで行う。
  *
  * `$` を使わない関数だけにし、図の部品(graph.tsx)とフックの両方から使う。
  */
 
-import { openDetours } from './flow'
-import type { Detour, Flow, Item, RowStatus, Step } from './flow'
+import { branchesOf, currentOf, isAchieved, isEnded, mainSteps, openBranches } from './flow'
+import type { Flow, Item, RowStatus, Step } from './flow'
 import { COLOR, STATUS_COLOR } from './palette'
 import { charWidth, shimmerRuns, truncateToWidth, displayWidth, wrapToWidth } from './shimmer'
-import { itemCount, KIND_LABEL, MARK, position, sessionLabel } from './summary'
+import { branchMark, goalText, itemCount, MARK, otherPlaces, position } from './summary'
 
 // ---------------------------------------------------------------- 図の中身(フックが組み立てて部品に渡す)
 
-/** 箱の中の 1 行。status が無い行は、完了条件やメモの行(薄い灰) */
-export type GraphLine = { id?: string; status?: RowStatus; text: string; arrow?: boolean }
+/**
+ * 箱の中の 1 行。status が無い行は、完了条件やメモの行(薄い灰)。
+ * arrow は終わっていない枝が分かれていること、marks はほかのセッションの印(`S2 S3`)
+ */
+export type GraphLine = { id?: string; status?: RowStatus; text: string; arrow?: boolean; marks?: string }
 
-export type GraphDetour = { id: string; open: boolean; title: string; sub: string }
+export type GraphBox = { id: string; status: RowStatus; title: string; count?: string; marks?: string; lines: GraphLine[] }
 
-export type GraphStep = { id: string; status: RowStatus; title: string; count?: string; lines: GraphLine[]; detours: GraphDetour[] }
+/** 枝。終わっていない枝は箱、終わった枝は終わり方の印と題の 1 行で描く */
+export type GraphBranch = GraphBox & { mark: string; ended: boolean }
+
+/** 本流の工程と、そこから分かれた枝(終わっていない枝が先、終わった枝が後) */
+export type GraphStep = GraphBox & { branches: GraphBranch[] }
 
 export type GraphModel = {
   steps: GraphStep[]
-  /** 現在地。step は現在の行がある工程、box は箱(開いている横道があればその横道、無ければ工程) */
+  /** 目標の文と、達成したか */
+  goal: { text: string; achieved: boolean }
+  /** このセッションの現在地。step は本流の工程(枝にいるときは分かれた元の工程)、box は現在の行がある箱(工程か枝) */
   current: { step: string; box: string } | null
-  /** 現在の行(項目)の id。太字にする。横道が開いていても変わらない */
+  /** 現在の行(項目)の id。太字にする */
   row?: string
-  /** 光の対象(工程の題、項目の行、横道の題の id) */
+  /** 光の対象(現在の行がある箱の題と、現在の項目の行の id) */
   glow: string[]
 }
 
-/** 工程の箱に出す項目の数の上限。超えたら 3 件と「…他N件」 */
+/** 箱に出す項目の数の上限。超えたら 3 件と「…他N件」 */
 export const MAX_ITEM_LINES = 4
 
-/** 横道の番号(d1 → 1)。番号の無い id は 0 */
-function detourNumber(id: string): number {
-  const n = /^d(\d+)$/.exec(id)
-  return n ? Number(n[1]) : 0
-}
-
 /** 項目の行を選ぶ。4 件までは全部、5 件以上は現在の項目と前後の 1 件ずつと「…他N件」 */
-export function pickItems(items: readonly Item[], current: string): { shown: Item[]; hidden: number } {
-  if (items.length <= MAX_ITEM_LINES) return { shown: [...items], hidden: 0 }
+export function pickItems(items: readonly Item[], current: string): { shown: Item[]; hidden: Item[] } {
+  if (items.length <= MAX_ITEM_LINES) return { shown: [...items], hidden: [] }
   const at = items.findIndex(i => i.id === current)
   const start = at < 0 ? 0 : Math.min(Math.max(0, at - 1), items.length - 3)
-  return { shown: items.slice(start, start + 3), hidden: items.length - 3 }
+  return { shown: items.slice(start, start + 3), hidden: [...items.slice(0, start), ...items.slice(start + 3)] }
 }
 
 function stepNote(step: Step): string | undefined {
-  if (step.status === 'doing' || step.status === 'todo') return step.done_when ? `条件: ${step.done_when}` : undefined
+  if (!isEnded(step)) return step.done_when ? `条件: ${step.done_when}` : undefined
   if (step.done_note) return step.done_note
   const first = step.artifacts[0]
   if (!first) return undefined
@@ -57,57 +60,53 @@ function stepNote(step: Step): string | undefined {
   return first.url
 }
 
-function detourStarter(flow: Flow, detour: Detour): string {
-  const opened = flow.log.find(entry => entry.event === 'detour_open' && entry.target === detour.id)
-  return opened ? sessionLabel(flow, opened.session) : ''
-}
+/** フローから図の中身を組み立てる。session はこのセッション、now は今の時刻(ほかのセッションの印の 12 時間の判定に使う) */
+export function graphModel(flow: Flow, session: string, now: number): GraphModel {
+  const here = position(flow, session)
+  const current = currentOf(flow, session)
+  const others = otherPlaces(flow, session, now)
+  /** ほかのセッションの印。sessions の順に並べる */
+  const marksAt = (rows: readonly Item[]) => {
+    const ids = new Set(rows.map(r => r.id))
+    const marks = others.filter(o => ids.has(o.place.row.id)).map(o => o.label)
+    return marks.length > 0 ? { marks: marks.join(' ') } : {}
+  }
+  const away = new Set(openBranches(flow).map(b => b.from))
 
-/** フローから図の中身を組み立てる */
-export function graphModel(flow: Flow): GraphModel {
-  const here = position(flow)
-  const steps: GraphStep[] = flow.steps.map(step => {
+  const box = (step: Step): GraphBox => {
     const lines: GraphLine[] = []
     if (step.items.length > 0) {
-      const { shown, hidden } = pickItems(step.items, flow.current)
-      for (const item of shown) lines.push({ id: item.id, status: item.status, text: `${MARK[item.status]} ${item.title}`, arrow: openDetours(item).length > 0 })
-      if (hidden > 0) lines.push({ text: `…他${hidden}件` })
+      const { shown, hidden } = pickItems(step.items, current)
+      for (const item of shown) lines.push({ id: item.id, status: item.status, text: `${MARK[item.status]} ${item.title}`, ...(away.has(item.id) ? { arrow: true } : {}), ...marksAt([item]) })
+      if (hidden.length > 0) lines.push({ text: `…他${hidden.length}件`, ...marksAt(hidden) })
     } else {
       const note = stepNote(step)
       if (note) lines.push({ text: note })
     }
     const count = itemCount(step)
-    const sources = [step, ...step.items]
-    const detours = sources
-      .flatMap(row => row.detours)
-      .map((detour, order) => ({ detour, order }))
-      .sort((a, b) => detourNumber(a.detour.id) - detourNumber(b.detour.id) || a.order - b.order)
-      .map(({ detour }) => ({
-        id: detour.id,
-        open: detour.status === 'open',
-        title: detour.title,
-        sub: detour.status === 'open' ? [KIND_LABEL[detour.kind], detourStarter(flow, detour)].filter(Boolean).join('・') : detour.result ? `→ ${detour.result}` : '',
-      }))
     return {
       id: step.id,
       status: step.status,
       title: step.title,
-      ...(step.items.length > 0 && count.total > 0 ? { count: `${count.done}/${count.total}` } : {}),
+      ...(count.total > 0 ? { count: `${count.done}/${count.total}` } : {}),
+      ...(step.items.length === 0 ? marksAt([step]) : {}),
       lines,
-      detours,
-    }
-  })
-  let current: GraphModel['current'] = null
-  const glow: string[] = []
-  if (here.step) {
-    current = { step: here.step.id, box: here.detour?.id ?? here.step.id }
-    if (here.detour) glow.push(here.detour.id)
-    else {
-      glow.push(here.step.id)
-      if (here.row && here.row.id !== here.step.id) glow.push(here.row.id)
     }
   }
-  const row = here.row && here.step && here.row.id !== here.step.id ? here.row.id : undefined
-  return { steps, current, glow, ...(row ? { row } : {}) }
+  const branch = (step: Step): GraphBranch => ({ ...box(step), mark: branchMark(step), ended: isEnded(step) })
+
+  const steps = mainSteps(flow).map((step): GraphStep => {
+    const all = branchesOf(flow, step).map(branch)
+    return { ...box(step), branches: [...all.filter(b => !b.ended), ...all.filter(b => b.ended)] }
+  })
+  const row = here && here.row.id !== here.step.id ? here.row.id : undefined
+  return {
+    steps,
+    goal: { text: goalText(flow), achieved: isAchieved(flow) },
+    current: here ? { step: here.main.id, box: here.step.id } : null,
+    glow: here ? [here.step.id, ...(row ? [row] : [])] : [],
+    ...(row ? { row } : {}),
+  }
 }
 
 // ---------------------------------------------------------------- 配置
@@ -115,7 +114,7 @@ export function graphModel(flow: Flow): GraphModel {
 export type Cell = { ch: string; fg: string; bold: boolean; wide?: boolean; cont?: boolean }
 
 /** 箱の位置(図の座標)。押した位置から箱を引くのに使う */
-export type Hit = { id: string; kind: 'step' | 'detour'; step: string; x: number; y: number; w: number; h: number }
+export type Hit = { id: string; kind: 'step' | 'branch'; step: string; x: number; y: number; w: number; h: number }
 
 /** 光を当てる文字の位置 */
 export type GlowText = { id: string; x: number; y: number; text: string; color: string; highlight: string }
@@ -163,7 +162,7 @@ function put(layout: Layout, x: number, y: number, text: string, fg: string, bol
 }
 
 /**
- * 箱の幅で折り返し、2 行目からは 2 桁下げる(印や ↳ の後ろにそろえる)。
+ * 箱の幅で折り返し、2 行目からは 2 桁下げる(印の後ろにそろえる)。
  * first は 1 行目の桁数、width は箱の中の桁数
  */
 export function wrapHanging(text: string, first: number, width: number): string[] {
@@ -177,107 +176,125 @@ export function fitTo(text: string, width: number): string {
   return cut + ' '.repeat(Math.max(0, width - displayWidth(cut)))
 }
 
-type Border = { fg: string; bold: boolean; dotted: boolean }
+/** 枝の箱を、分かれた元の工程の箱より右にずらす桁数 */
+export const BRANCH_INDENT = 3
 
-function hLine(w: number, border: Border, left: string, right: string): string {
-  return left + (border.dotted ? '╌' : '─').repeat(w - 2) + right
-}
+type Border = { fg: string; bold: boolean }
+
+const hLine = (w: number, left: string, right: string) => left + '─'.repeat(w - 2) + right
 
 /** 箱の中の 1 行(左右の線つき) */
 function boxRow(layout: Layout, x: number, y: number, w: number, border: Border, body: () => void): void {
-  const v = border.dotted ? '╎' : '│'
-  put(layout, x, y, `${v} `, border.fg, border.bold)
+  put(layout, x, y, '│ ', border.fg, border.bold)
   body()
-  put(layout, x + w - 2, y, ` ${v}`, border.fg, border.bold)
+  put(layout, x + w - 2, y, ' │', border.fg, border.bold)
 }
 
-const lineColor = (line: GraphLine) => (line.status ? STATUS_COLOR[line.status] : COLOR.gray)
+type BoxStyle = { color: string; highlight: string; mark: string; lineColor: (line: GraphLine) => string }
+
+/** 工程か枝の箱を 1 つ置く。返すのは箱の下の線の行 */
+function putBox(layout: Layout, model: GraphModel, box: GraphBox, x: number, top: number, w: number, isSelected: boolean, style: BoxStyle): number {
+  const inner = w - 4
+  const glow = new Set(model.glow)
+  const border: Border = { fg: style.color, bold: isSelected }
+  let y = top
+  put(layout, x, y, hLine(w, '╭', '╮'), border.fg, border.bold)
+  y += 1
+
+  /** 箱の幅で折り返した文と、1 行目の右端に寄せる部分(数・セッションの印・枝の印) */
+  const rows = (text: string, right: { text: string; fg: string }[], fg: string, bold: boolean, glowId: string | undefined) => {
+    const rightWidth = right.reduce((sum, r) => sum + displayWidth(r.text) + 1, 0)
+    wrapHanging(text, inner - rightWidth, inner).forEach((part, i) => {
+      boxRow(layout, x, y, w, border, () => {
+        put(layout, x + 2, y, fitTo(part, inner), fg, bold)
+        if (i > 0) return
+        let col = x + 2 + inner - rightWidth
+        for (const r of right) {
+          put(layout, col + 1, y, r.text, r.fg)
+          col += displayWidth(r.text) + 1
+        }
+      })
+      if (glowId !== undefined && glow.has(glowId)) layout.texts.push({ id: glowId, x: x + 2, y, text: part, color: fg, highlight: style.highlight })
+      y += 1
+    })
+  }
+  const marks = (text: string | undefined) => (text ? [{ text, fg: COLOR.accent }] : [])
+
+  rows(`${style.mark} ${box.title}`, [...(box.count ? [{ text: box.count, fg: COLOR.gray }] : []), ...marks(box.marks)], style.color, box.status === 'doing', box.id)
+  if (box.lines.length > 0) {
+    put(layout, x, y, hLine(w, '├', '┤'), border.fg, border.bold)
+    y += 1
+    for (const line of box.lines) {
+      const bold = line.id !== undefined && (glow.has(line.id) || line.id === model.row)
+      rows(line.text, [...marks(line.marks), ...(line.arrow ? [{ text: '↳', fg: COLOR.amber }] : [])], style.lineColor(line), bold, line.id)
+    }
+  }
+  put(layout, x, y, hLine(w, '╰', '╯'), border.fg, border.bold)
+  return y
+}
+
+const mainLineColor = (line: GraphLine) => (line.status ? STATUS_COLOR[line.status] : COLOR.gray)
+/** 枝の中の進行中の項目は琥珀色にする */
+const branchLineColor = (line: GraphLine) => (line.status === 'doing' ? COLOR.amber : mainLineColor(line))
+
+/** 枝の色。進行中は琥珀色、未着手と終わった枝は薄い灰 */
+const branchColor = (branch: GraphBranch) => (branch.status === 'doing' ? COLOR.amber : COLOR.gray)
+
+/** 工程の箱の下に、枝を縦に並べる。bottom は工程の箱の下の線の行 */
+function putBranches(layout: Layout, model: GraphModel, step: GraphStep, x: number, bottom: number, w: number, selected: string | null): void {
+  const rail = x + 1
+  /** 縦の線の色。その下に進行中の枝があれば琥珀色 */
+  const railColor = (from: number) => (step.branches.slice(from).some(b => b.status === 'doing') ? COLOR.amber : COLOR.gray)
+  if (step.branches.length === 0) return
+  put(layout, rail, bottom, '┬', railColor(0))
+  let y = bottom + 1
+  step.branches.forEach((branch, index) => {
+    const color = branchColor(branch)
+    const isLast = index === step.branches.length - 1
+    const top = y
+    /** 枝につなぐ行(箱は見出しの行、終わった枝は題の行) */
+    const joint = branch.ended ? top : top + 1
+    if (branch.ended) {
+      const isSelected = selected === branch.id
+      // 右端を、終わっていない枝の箱の右端にそろえる
+      for (const part of wrapHanging(`${branch.mark} ${branch.title}`, w - 1, w - 1)) {
+        put(layout, x + BRANCH_INDENT + 1, y, part, color, isSelected)
+        y += 1
+      }
+      layout.hits.push({ id: branch.id, kind: 'branch', step: step.id, x: rail, y: top, w: w + BRANCH_INDENT - 1, h: y - top })
+    } else {
+      const style: BoxStyle = { color, highlight: COLOR.amberGlow, mark: branch.mark, lineColor: branchLineColor }
+      y = putBox(layout, model, branch, x + BRANCH_INDENT, top, w, selected === branch.id, style) + 1
+      layout.hits.push({ id: branch.id, kind: 'branch', step: step.id, x: x + BRANCH_INDENT, y: top, w, h: y - top })
+    }
+    for (let row = top; row < joint; row += 1) put(layout, rail, row, '│', railColor(index))
+    put(layout, rail, joint, isLast ? '╰' : '├', railColor(index))
+    put(layout, rail + 1, joint, branch.ended ? '╌' : '─', color)
+    if (!isLast) for (let row = joint + 1; row < y; row += 1) put(layout, rail, row, '│', railColor(index + 1))
+  })
+}
 
 /**
  * 図を配置する。columns はペインの幅で、箱の幅を決めるのに使う。
- * selected の箱は枠を太字にする。
+ * selected の箱は枠を(終わった枝は題を)太字にする。
  */
 export function layoutGraph(model: GraphModel, columns: number, selected: string | null = null): Layout {
   const w = boxWidthFor(columns)
-  const inner = w - 4
   const layout: Layout = { rows: new Map(), width: 0, height: 0, boxWidth: w, stepX: [], hits: [], texts: [] }
-  const glow = new Set(model.glow)
-
   model.steps.forEach((step, index) => {
     const x = index * (w + GAP)
     layout.stepX.push(x)
-    const color = STATUS_COLOR[step.status]
-    const border: Border = { fg: color, bold: selected === step.id, dotted: false }
-    let y = 0
-    put(layout, x, y, hLine(w, border, '╭', '╮'), border.fg, border.bold)
-    y += 1
-    // 見出しの行:印と題(箱の幅で折り返す)、項目の数(1 行目の右寄せ)
-    const count = step.count ? ` ${step.count}` : ''
-    const heads = wrapHanging(`${MARK[step.status]} ${step.title}`, inner - displayWidth(count), inner)
-    heads.forEach((head, i) => {
-      boxRow(layout, x, y, w, border, () => {
-        put(layout, x + 2, y, fitTo(head, inner), color, step.status === 'doing')
-        if (count && i === 0) put(layout, x + 2 + inner - displayWidth(count), y, count, COLOR.gray)
-      })
-      if (glow.has(step.id)) layout.texts.push({ id: step.id, x: x + 2, y, text: head, color, highlight: COLOR.glow })
-      y += 1
-    })
-    if (step.lines.length > 0) {
-      put(layout, x, y, hLine(w, border, '├', '┤'), border.fg, border.bold)
-      y += 1
-      for (const line of step.lines) {
-        const fg = lineColor(line)
-        const bold = line.id !== undefined && (glow.has(line.id) || line.id === model.row)
-        // 横道の印 ↳ は 1 行目の右端に置く
-        const parts = wrapHanging(line.text, line.arrow ? inner - 2 : inner, inner)
-        parts.forEach((part, i) => {
-          boxRow(layout, x, y, w, border, () => {
-            put(layout, x + 2, y, fitTo(part, inner), fg, bold)
-            if (line.arrow && i === 0) put(layout, x + 2 + inner - 1, y, '↳', COLOR.amber)
-          })
-          if (line.id !== undefined && glow.has(line.id)) layout.texts.push({ id: line.id, x: x + 2, y, text: part, color: fg, highlight: COLOR.glow })
-          y += 1
-        })
-      }
-    }
-    put(layout, x, y, hLine(w, border, '╰', '╯'), border.fg, border.bold)
-    layout.hits.push({ id: step.id, kind: 'step', step: step.id, x, y: 0, w, h: y + 1 })
+    const style: BoxStyle = { color: STATUS_COLOR[step.status], highlight: COLOR.glow, mark: MARK[step.status], lineColor: mainLineColor }
+    const bottom = putBox(layout, model, step, x, 0, w, selected === step.id, style)
+    layout.hits.push({ id: step.id, kind: 'step', step: step.id, x, y: 0, w, h: bottom + 1 })
+    putBranches(layout, model, step, x, bottom, w, selected)
 
-    // 横道:上の箱の下の線の、左から 3 桁目から下ろす
-    for (const detour of step.detours) {
-      const dColor = detour.open ? COLOR.amber : COLOR.gray
-      const dBorder: Border = { fg: dColor, bold: selected === detour.id, dotted: !detour.open }
-      put(layout, x + 2, y, '┬', dColor)
-      put(layout, x + 2, y + 1, detour.open ? '│' : '╎', dColor)
-      const top = y + 2
-      put(layout, x, top, hLine(w, dBorder, '╭', '╮'), dBorder.fg, dBorder.bold)
-      put(layout, x + 2, top, '┴', dColor, dBorder.bold)
-      let row = top + 1
-      for (const part of wrapHanging(`↳ ${detour.title}`, inner, inner)) {
-        const at = row
-        boxRow(layout, x, at, w, dBorder, () => put(layout, x + 2, at, fitTo(part, inner), dColor, detour.open))
-        if (glow.has(detour.id)) layout.texts.push({ id: detour.id, x: x + 2, y: at, text: part, color: dColor, highlight: COLOR.amberGlow })
-        row += 1
-      }
-      if (detour.sub) {
-        for (const part of wrapHanging(detour.sub, inner, inner)) {
-          const at = row
-          boxRow(layout, x, at, w, dBorder, () => put(layout, x + 2, at, fitTo(part, inner), dColor))
-          row += 1
-        }
-      }
-      const bottom = row
-      put(layout, x, bottom, hLine(w, dBorder, '╰', '╯'), dBorder.fg, dBorder.bold)
-      layout.hits.push({ id: detour.id, kind: 'detour', step: step.id, x, y: top, w, h: bottom - top + 1 })
-      y = bottom
-    }
-
-    // 次の工程へつなぐ線(見出しの行の高さ)
-    if (index < model.steps.length - 1) {
-      const solid = step.status === 'done' || step.status === 'skipped'
-      put(layout, x + w, 1, (solid ? '━' : '╌').repeat(GAP), solid ? COLOR.done : COLOR.gray)
-    }
+    // 次の工程(いちばん右の工程では目標)へつなぐ線。見出しの行の高さに引く
+    const isPassed = step.status === 'done' || step.status === 'skipped'
+    put(layout, x + w, 1, (isPassed ? '━' : '╌').repeat(GAP), isPassed ? COLOR.done : COLOR.gray)
   })
+  const { text, achieved } = model.goal
+  put(layout, model.steps.length * (w + GAP), 1, ` ${achieved ? '✓' : '◎'} ${text}`, achieved ? COLOR.done : COLOR.accent, true)
   return layout
 }
 
@@ -407,7 +424,7 @@ export function focusAt(model: GraphModel, layout: Layout, panX: number, columns
   return best?.id
 }
 
-/** 箱の全体が左右の外にある工程の数 */
+/** 箱の全体が左右の外にある本流の工程の数(枝と目標は数えない) */
 export function outside(layout: Layout, panX: number, columns: number): { left: number; right: number } {
   let left = 0
   let right = 0

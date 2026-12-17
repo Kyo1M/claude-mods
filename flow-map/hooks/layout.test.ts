@@ -1,14 +1,15 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { applyMark, createFlow } from './flow'
-import type { Flow, MarkInput } from './flow'
+import { applyMark, applySet, createFlow, touchSession } from './flow'
+import type { Context, Flow, MarkInput } from './flow'
 import {
+  BRANCH_INDENT,
   boxWidthFor,
   clampPan,
   crop,
   focusAt,
   GAP,
-  graphModel,
+  graphModel as modelFor,
   graphRows,
   hitAt,
   isDrag,
@@ -20,14 +21,21 @@ import {
   wrapHanging,
 } from './layout'
 import type { GraphModel, Layout } from './layout'
+import { COLOR } from './palette'
 import { displayWidth } from './shimmer'
+import { PLACE_TTL_MS } from './summary'
 
-const ctx = { now: '2026-12-11T09:48:00+09:00', session: '3f9a1c2e' }
+const ctx: Context = { now: '2026-12-11T09:48:00+09:00', session: '3f9a1c2e' }
+const other: Context = { now: '2026-12-11T10:00:00+09:00', session: 'aaaa1111' }
+const NOW = Date.parse(other.now)
+
+const graphModel = (flow: Flow, session = ctx.session, now = NOW) => modelFor(flow, session, now)
 
 function flowWith(marks: MarkInput[], items = 3): Flow {
   const made = createFlow(
     {
       title: '離職率の基礎分析',
+      goal: '離職率の要因のレポートを部会で使える',
       steps: [
         { id: 'plan', title: '計画' },
         { id: 'design', title: '分析設計', done_when: '設計書の合意' },
@@ -71,14 +79,29 @@ const DOING: MarkInput[] = [
   { event: 'done', target: 'design', note: 'design.md を合意' },
   { event: 'start', target: 'q2' },
   { event: 'done', target: 'q1', note: 'ok' },
-  { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } },
+  { event: 'start', target: 'missing', branch: { title: '3月の欠損の調査', from: 'q2', done_when: '原因が分かる' } },
 ]
+
+/** 終わった枝 3 本(合流・結論だけ・見送り)、進行中の枝、未着手の枝を持つフロー */
+function branched(): Flow {
+  const flow = flowWith([
+    { event: 'done', target: 'merged', note: '図を使う', to: 'report', branch: { title: '合流した枝', from: 'q1' } },
+    { event: 'done', target: 'ended', note: '差は無い', branch: { title: '結論の枝', from: 'q2' } },
+    { event: 'skip', target: 'dropped', note: '別の機会に', branch: { title: '見送った枝', from: 'notebook' } },
+  ])
+  const out = applySet(flow, { steps: [{ id: 'store', title: '店舗別', from: 'q2', items: [{ id: 'agg', title: '集計' }, { id: 'fig', title: '図' }] }, { id: 'later', title: '後の枝', from: 'q2' }] }, ctx)
+  if (!out.ok) throw new Error(out.reason)
+  const started = applyMark(out.flow, { event: 'start', target: 'agg' }, ctx)
+  if (!started.ok) throw new Error(started.reason)
+  return started.flow
+}
 
 describe('図の中身', () => {
   test('項目は 4 件までならすべて、5 件以上なら現在の項目と前後の 1 件ずつと「…他N件」', () => {
     const items = Array.from({ length: 7 }, (_, i) => ({ id: `q${i + 1}` }) as never)
     expect(pickItems(items.slice(0, 4), 'q1').shown).toHaveLength(4)
-    expect(pickItems(items, 'q4')).toMatchObject({ shown: [{ id: 'q3' }, { id: 'q4' }, { id: 'q5' }], hidden: 4 })
+    expect(pickItems(items, 'q4')).toMatchObject({ shown: [{ id: 'q3' }, { id: 'q4' }, { id: 'q5' }] })
+    expect(pickItems(items, 'q4').hidden).toHaveLength(4)
     expect(pickItems(items, 'q1').shown.map(i => i.id)).toEqual(['q1', 'q2', 'q3'])
     expect(pickItems(items, 'q7').shown.map(i => i.id)).toEqual(['q5', 'q6', 'q7'])
     expect(pickItems(items, '').shown.map(i => i.id)).toEqual(['q1', 'q2', 'q3'])
@@ -103,37 +126,61 @@ describe('図の中身', () => {
     expect(graphModel(flowWith([])).steps.find(s => s.id === 'notebook')?.count).toBe('0/3')
   })
 
-  test('現在地と光は、開いている横道があればその横道、無ければ工程の題と現在の項目', () => {
+  test('現在地と光は、現在の行がある箱の題と、現在の項目の行。枝にいるときの工程は、分かれた元の工程', () => {
     const open = graphModel(flowWith(DOING))
-    expect(open.current).toEqual({ step: 'notebook', box: 'd1' })
-    expect(open.glow).toEqual(['d1'])
+    expect(open.current).toEqual({ step: 'notebook', box: 'missing' })
+    expect(open.glow).toEqual(['missing'])
+    const inItem = graphModel(branched())
+    expect(inItem.current).toEqual({ step: 'notebook', box: 'store' })
+    expect(inItem.glow).toEqual(['store', 'agg'])
     const plain = graphModel(flowWith([{ event: 'start', target: 'q2' }]))
     expect(plain.current).toEqual({ step: 'notebook', box: 'notebook' })
     expect(plain.glow).toEqual(['notebook', 'q2'])
     expect(graphModel(flowWith([])).current).toBeNull()
   })
 
-  test('横道は工程の下に番号の順に並び、開いているものは種類と開始したセッション、閉じたものは結果を出す', () => {
-    const flow = flowWith([
-      ...DOING,
-      { event: 'detour_close', target: 'd1', result: '欠損は除外' },
-      { event: 'detour_open', target: 'q2', detour: { title: '用語の確認', kind: 'review' } },
+  test('本流の工程だけが並び、枝は終わっていないものが先、終わったものが後。終わり方の印を持つ', () => {
+    const model = graphModel(branched())
+    expect(model.steps.map(s => s.id)).toEqual(['plan', 'design', 'notebook', 'report'])
+    const nb = model.steps.find(s => s.id === 'notebook')
+    expect(nb?.branches.map(b => [b.id, b.mark, b.ended, b.count])).toEqual([
+      ['store', '◐', false, '0/2'],
+      ['later', '○', false, undefined],
+      ['merged', '↱', true, undefined],
+      ['ended', '✓', true, undefined],
+      ['dropped', '–', true, undefined],
     ])
-    const nb = graphModel(flow).steps.find(s => s.id === 'notebook')
-    expect(nb?.detours).toEqual([
-      { id: 'd1', open: false, title: '3月の欠損の調査', sub: '→ 欠損は除外' },
-      { id: 'd2', open: true, title: '用語の確認', sub: '確認・レビュー・S1' },
-    ])
+    // 終わっていない枝が分かれている項目にだけ ↳ が付く
+    expect(nb?.lines.map(l => l.arrow === true)).toEqual([false, true, false])
+  })
+
+  test('ほかのセッションの現在地に印が付く。隠れた項目は …他N件 の行、項目の無い工程は見出しに出す', () => {
+    const by = (flow: Flow, target: string, who = other) => {
+      const out = applyMark(touchSession(flow, who), { event: 'start', target }, who)
+      if (!out.ok) throw new Error(out.reason)
+      return out.flow
+    }
+    const marksOf = (flow: Flow, now = NOW) => graphModel(flow, ctx.session, now).steps.flatMap(s => [s, ...s.branches]).flatMap(b => [...(b.marks ? [`${b.id}: ${b.marks}`] : []), ...b.lines.filter(l => l.marks).map(l => `${l.text}: ${l.marks}`)])
+    const base = flowWith([{ event: 'start', target: 'q2' }], 7)
+    expect(marksOf(base)).toEqual([])
+    expect(marksOf(by(base, 'q3'))).toEqual(['◐ 問い3の離職率の推移: S2'])
+    expect(marksOf(by(by(base, 'q7'), 'q6', { ...other, session: 'bbbb2222' }))).toEqual(['…他4件: S2 S3'])
+    expect(marksOf(by(base, 'design'))).toEqual(['design: S2'])
+    expect(marksOf(by(branched(), 'later'))).toEqual(['later: S2'])
+    expect(marksOf(by(base, 'q3'), NOW + PLACE_TTL_MS)).toEqual([])
+    // 印は ↳ の左に並ぶ
+    const layout = layoutGraph(graphModel(by(flowWith(DOING), 'q2')), 60)
+    expect([...layout.rows.keys()].map(y => rowText(layout, y)).join('\n')).toMatch(/◐ 問い2の離 S2 ↳ │/)
   })
 })
 
 describe('配置', () => {
-  test('箱の幅は 80 桁を境に 20 桁と 24 桁で、工程は同じ間隔で左から並ぶ', () => {
+  test('箱の幅は 80 桁を境に 20 桁と 24 桁で、本流の工程は同じ間隔で左から並ぶ', () => {
     expect(boxWidthFor(79)).toBe(20)
     expect(boxWidthFor(80)).toBe(24)
     const layout = layoutGraph(graphModel(flowWith(DOING)), 60)
     expect(layout.stepX).toEqual([0, 20 + GAP, 2 * (20 + GAP), 3 * (20 + GAP)])
-    expect(rowText(layout, 1)).toBe('│ ✓ 計画           │━━━━│ ✓ 分析設計       │━━━━│ ◐ notebook   1/3 │╌╌╌╌│ ○ レポート       │')
+    expect(rowText(layout, 1)).toBe('│ ✓ 計画           │━━━━│ ✓ 分析設計       │━━━━│ ◐ notebook   1/3 │╌╌╌╌│ ○ レポート       │╌╌╌╌ ◎ 離職率の要因のレポートを部会で使える')
   })
 
   test('全角を含む題を折り返しても、右の線の位置がどの行でもそろう', () => {
@@ -150,7 +197,7 @@ describe('配置', () => {
   })
 
   test('結合する文字と絵文字を含む題でも、右の線の位置がそろう', () => {
-    const made = createFlow({ title: 't', steps: [{ id: 'a', title: 'ガラス🚀の確認' }, { id: 'b', title: '✅ 確認 🟢 ⭐' }] }, ctx)
+    const made = createFlow({ title: 't', goal: 'g', steps: [{ id: 'a', title: 'ガラス🚀の確認' }, { id: 'b', title: '✅ 確認 🟢 ⭐' }] }, ctx)
     if (!made.ok) throw new Error(made.reason)
     const layout = layoutGraph(graphModel(made.flow), 60)
     expect(layout.rows.get(1)?.get(19)?.ch).toBe('│')
@@ -158,27 +205,75 @@ describe('配置', () => {
     expect(displayWidth('ガ🚀')).toBe(4)
   })
 
-  test('横道の箱は工程の箱と同じ幅で縦に並び、隣の列に重ならない。開閉で線の文字が異なる', () => {
-    const flow = flowWith([...DOING, { event: 'detour_close', target: 'd1', result: '除外' }, { event: 'detour_open', target: 'q2', detour: { title: '用語', kind: 'review' } }])
-    const layout = layoutGraph(graphModel(flow), 60)
+  test('枝の箱は 3 桁右にずれて同じ幅で並び、隣の工程の列に重ならない。終わった枝は 1 行で下に並ぶ', () => {
+    const layout = layoutGraph(graphModel(branched()), 60)
     const x = layout.stepX[2] ?? 0
-    const detours = layout.hits.filter(h => h.kind === 'detour')
-    expect(detours.map(h => ({ id: h.id, x: h.x, w: h.w }))).toEqual([
-      { id: 'd1', x, w: 20 },
-      { id: 'd2', x, w: 20 },
+    const of = (id: string) => {
+      const hit = layout.hits.find(h => h.id === id)
+      if (!hit) throw new Error(`no ${id}`)
+      return hit
+    }
+    const line = (y: number) => rowText(layout, y).slice(rowText(layout, y).search(/[│├╰╭┬]/))
+    expect([of('store').x, of('store').w, of('later').x]).toEqual([x + BRANCH_INDENT, 20, x + BRANCH_INDENT])
+    for (const h of layout.hits.filter(h => h.kind === 'branch')) expect(h.x + h.w).toBeLessThanOrEqual(layout.stepX[3] ?? 0)
+    expect(['store', 'later', 'merged', 'ended', 'dropped'].map(id => of(id).y)).toEqual([...['store', 'later', 'merged', 'ended', 'dropped'].map(id => of(id).y)].sort((a, b) => a - b))
+    const start = of('notebook').h - 1
+    expect(Array.from({ length: layout.height - start }, (_, i) => line(start + i))).toEqual([
+      '╰┬─────────────────╯',
+      '│ ╭──────────────────╮',
+      '├─│ ◐ 店舗別     0/2 │',
+      '│ ├──────────────────┤',
+      '│ │ ◐ 集計           │',
+      '│ │ ○ 図             │',
+      '│ ╰──────────────────╯',
+      '│ ╭──────────────────╮',
+      '├─│ ○ 後の枝         │',
+      '│ ╰──────────────────╯',
+      '├╌ ↱ 合流した枝',
+      '├╌ ✓ 結論の枝',
+      '╰╌ – 見送った枝',
     ])
-    const [first, second] = detours
-    if (!first || !second) throw new Error('no detours')
-    expect(second.y).toBe(first.y + first.h + 1)
-    expect(rowText(layout, first.y).slice(x)).toBe(`╭╌┴${'╌'.repeat(16)}╮`)
-    expect(rowText(layout, second.y).slice(x)).toBe(`╭─┴${'─'.repeat(16)}╮`)
-    expect(rowText(layout, first.y - 1).slice(x, x + 3)).toBe('  ╎')
-    expect(rowText(layout, second.y - 1).slice(x, x + 3)).toBe('  │')
-    for (const h of detours) expect(h.x + h.w).toBeLessThanOrEqual(layout.stepX[3] ?? 0)
   })
 
-  test('現在の行は、横道を開いている間も太字になる', () => {
-    const layout = layoutGraph(graphModel(flowWith(DOING)), 60)
+  test('縦の線は、その下に進行中の枝があれば琥珀色、無ければ薄い灰。枝の箱と項目も進行中だけ琥珀色', () => {
+    const layout = layoutGraph(graphModel(branched()), 60)
+    const x = layout.stepX[2] ?? 0
+    const top = (layout.hits.find(h => h.id === 'store')?.y ?? 0) - 1
+    const rail = Array.from({ length: layout.height - top }, (_, i) => layout.rows.get(top + i)?.get(x + 1)?.fg)
+    expect(rail.slice(0, 3)).toEqual([COLOR.amber, COLOR.amber, COLOR.amber])
+    expect(new Set(rail.slice(3))).toEqual(new Set([COLOR.gray]))
+    expect(layout.rows.get(top + 1)?.get(x + 3)?.fg).toBe(COLOR.amber)
+    expect(layout.rows.get(top + 4)?.get(x + 5)?.fg).toBe(COLOR.amber)
+    expect(layout.rows.get(top + 5)?.get(x + 5)?.fg).toBe(COLOR.gray)
+    expect(layout.texts.filter(t => ['store', 'agg'].includes(t.id)).map(t => t.highlight)).toEqual([COLOR.amberGlow, COLOR.amberGlow])
+  })
+
+  test('長い題の終わった枝は、枝の箱の右端にそろえて折り返し、その下の枝まで縦の線が続く', () => {
+    const flow = flowWith([
+      { event: 'done', target: 'a', note: 'x', branch: { title: '指標の定義の見直しと比較', from: 'plan' } },
+      { event: 'done', target: 'b', note: 'x', branch: { title: '短い枝', from: 'plan' } },
+    ])
+    const layout = layoutGraph(graphModel(flow), 60)
+    const y = layout.hits.find(h => h.id === 'a')?.y ?? 0
+    expect([0, 1, 2].map(i => cropped(layout, 0, y + i, 24, 1)[0])).toEqual([' ├╌ ✓ 指標の定義の見直', ' │    しと比較', ' ╰╌ ✓ 短い枝'])
+    expect(layout.hits.find(h => h.id === 'a')).toMatchObject({ kind: 'branch', step: 'plan', h: 2 })
+    expect(hitAt(layout, 6, y + 1)?.id).toBe('a')
+  })
+
+  test('目標は右端に 1 行で出て、本流がすべて終わると ✓ になる。図の右端は目標の右端', () => {
+    const open = layoutGraph(graphModel(flowWith(DOING)), 60)
+    expect(open.width).toBe(displayWidth(rowText(open, 1)))
+    expect(open.rows.get(1)?.get(4 * (20 + GAP) + 1)).toMatchObject({ ch: '◎', fg: COLOR.accent })
+    const all = flowWith(['plan', 'design', 'q1', 'q2', 'q3', 'report'].map(target => ({ event: 'done', target, note: 'x' })))
+    const done = layoutGraph(graphModel(all), 60)
+    expect(rowText(done, 1)).toMatch(/━━━━ ✓ 離職率の要因のレポートを部会で使える$/)
+    expect(done.rows.get(1)?.get(4 * (20 + GAP) + 1)?.fg).toBe(COLOR.done)
+    // 目標の無いファイルでは題を出す
+    expect(graphModel({ ...all, goal: '' }).goal).toEqual({ text: '離職率の基礎分析', achieved: true })
+  })
+
+  test('現在の行は太字になる', () => {
+    const layout = layoutGraph(graphModel(flowWith(DOING.slice(0, 4))), 60)
     const x = layout.stepX[2] ?? 0
     expect(rowText(layout, 5).slice(x)).toContain('◐ 問い2')
     expect(layout.rows.get(5)?.get(x + 2)?.bold).toBe(true)
@@ -219,13 +314,13 @@ describe('図を動かす', () => {
     expect(clampPan(layout, { x: 999, y: 999 }, 60, 10)).toEqual({ x: layout.width - 60, y: layout.height - 10 })
   })
 
-  test('現在地に寄せると、工程の箱が横の中央に来て、開いている横道の箱の全体が図に入る', () => {
+  test('現在地に寄せると、工程の箱が横の中央に来て、現在地の枝の箱の全体が図に入る', () => {
     const { model, layout } = setup()
     const pan = panToCurrent(model, layout, 60, 8)
     const x = layout.stepX[2] ?? 0
     expect(pan.x).toBe(x + 10 - 30)
-    const hit = layout.hits.find(h => h.id === 'd1')
-    if (!hit) throw new Error('no d1')
+    const hit = layout.hits.find(h => h.id === 'missing')
+    if (!hit) throw new Error('no missing')
     expect(hit.y).toBeGreaterThanOrEqual(pan.y)
     expect(hit.y + hit.h).toBeLessThanOrEqual(pan.y + 8)
   })
@@ -233,13 +328,16 @@ describe('図を動かす', () => {
   test('いちばん左・いちばん右の工程は端に寄り、現在地が空なら完了・見送りでない最初の工程に寄せる', () => {
     const { model, layout } = setup()
     expect(panToStep(model, layout, 'plan', 60, 8).x).toBe(0)
-    expect(panToStep(model, layout, 'report', 60, 8).x).toBe(layout.width - 60)
+    // 右端は目標の右端なので、目標が短いときだけ端に寄る
+    expect(panToStep(model, layout, 'report', 60, 8).x).toBe((layout.stepX[3] ?? 0) + 10 - 30)
+    const short = layoutGraph({ ...model, goal: { text: '完了', achieved: false } }, 60)
+    expect(panToStep(model, short, 'report', 60, 8).x).toBe(short.width - 60)
     const empty = graphModel(flowWith([{ event: 'done', target: 'plan', note: 'x' }]))
     const emptyLayout = layoutGraph(empty, 60)
     expect(panToCurrent(empty, emptyLayout, 40, 8).x).toBe(panToStep(empty, emptyLayout, 'design', 40, 8).x)
   })
 
-  test('箱の全体が外にある工程の数を数え、一部が見えている工程は数えない', () => {
+  test('箱の全体が外にある本流の工程の数を数え、一部が見えている工程と目標は数えない', () => {
     const { layout } = setup()
     expect(outside(layout, 0, 60)).toEqual({ left: 0, right: 1 })
     expect(outside(layout, 25, 60)).toEqual({ left: 1, right: 0 })
@@ -256,9 +354,9 @@ describe('図を動かす', () => {
     const { layout } = setup()
     expect(hitAt(layout, 1, 1)?.id).toBe('plan')
     expect(hitAt(layout, 21, 1)).toBeUndefined()
-    const d1 = layout.hits.find(h => h.id === 'd1')
-    if (!d1) throw new Error('no d1')
-    expect(hitAt(layout, d1.x + 3, d1.y + 1)).toMatchObject({ id: 'd1', kind: 'detour', step: 'notebook' })
+    const d1 = layout.hits.find(h => h.id === 'missing')
+    if (!d1) throw new Error('no missing')
+    expect(hitAt(layout, d1.x + 3, d1.y + 1)).toMatchObject({ id: 'missing', kind: 'branch', step: 'notebook' })
   })
 
   test('1 セル以内の動きは押す、2 セル以上はドラッグ', () => {
@@ -284,8 +382,8 @@ describe('折り返し', () => {
     for (const line of wrapHanging('とても長い題を持つ工程の名前でも、どの行も幅に収まる', 14, 16)) expect(displayWidth(line)).toBeLessThanOrEqual(16)
   })
 
-  test('折り返した題の分だけ箱が縦に伸び、横道はその下に付く', () => {
-    const made = createFlow({ title: 't', steps: [{ id: 'a', title: 'とても長い題を持つ工程の名前' }, { id: 'b', title: 'b' }] }, ctx)
+  test('折り返した題の分だけ箱が縦に伸びる', () => {
+    const made = createFlow({ title: 't', goal: 'g', steps: [{ id: 'a', title: 'とても長い題を持つ工程の名前' }, { id: 'b', title: 'b' }] }, ctx)
     if (!made.ok) throw new Error(made.reason)
     const layout = layoutGraph(graphModel(made.flow), 60)
     expect(rowText(layout, 1)).toContain('│ ○ とても長い題を │')

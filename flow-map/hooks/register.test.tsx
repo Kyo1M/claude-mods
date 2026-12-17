@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Mounted, MountTarget, TestBody } from 'claude-code/testing'
 
-import { applyMark, createFlow, readFlow, writeFlow } from './flow'
+import { applyMark, createFlow, readFlow, touchSession, writeFlow } from './flow'
 import type { Flow } from './flow'
 import { FRAME_VERSION, homeBase, pageDir, parseData } from './page'
 import { drawPane } from './view'
@@ -18,6 +18,7 @@ function sample(title = '離職率の分析'): Flow {
     {
       name: 'attrition',
       title,
+      goal: '離職率の要因を部会で説明できる',
       steps: [
         { id: 'design', title: '分析設計', done_when: '設計書の合意' },
         { id: 'nb', title: 'notebook', items: [{ id: 'q1', title: '離職率の推移' }, { id: 'q2', title: '部署別の比較' }] },
@@ -301,15 +302,17 @@ describe('申告', () => {
     await start($, w)
     const ui = await $.ui.mount(band())
     expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('受け付けました')
-    expect(resultText(await mark($, { event: 'detour_open', detour: { title: '3月の欠損の調査', kind: 'data' } }))).toContain('横道の id は d1')
+    expect(resultText(await mark($, { event: 'start', target: 'missing', branch: { title: '3月の欠損の調査', from: 'q1' } }))).toContain('現在の行: ↳ 3月の欠損の調査')
     const flow = w.flowAt('attrition')
-    expect(flow.current).toBe('q1')
+    expect(flow.current).toBe('missing')
     expect(flow.sessions.map(s => s.id)).toEqual(['old00000', 'sess1111'])
     expect(flow.log.filter(l => l.event === 'session')).toHaveLength(2)
     const text = (await ui.findAll({ type: 'Client' })).map(c => (c.props.props as { text: string }).text)
-    // 横道が開いているあいだは、光るのは横道だけ
     expect(text).toEqual(['3月の欠損の調査'])
-    expect((await ui.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('離職率の推移')
+    const line = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('')
+    expect(line).toContain(' · 枝 1')
+    expect(line).toContain('↳ ')
+    expect(line).not.toContain('離職率の推移')
     await ui.unmount()
   })
 
@@ -343,10 +346,10 @@ describe('申告', () => {
   test('flow_set でフローを作ると、ファイルを作って接続する', async ($, on) => {
     const w = world(on)
     await start($, w)
-    const result = await set($, { name: 'churn', title: '解約の分析', steps: [{ id: 'a', title: '設計' }, { id: 'b', title: '集計' }] })
+    const result = await set($, { name: 'churn', title: '解約の分析', goal: '判断に使える', steps: [{ id: 'a', title: '設計' }, { id: 'b', title: '集計' }] })
     expect(resultText(result)).toContain('docs/flows/churn.flow.yaml を作り')
     expect(w.flowAt('churn').title).toBe('解約の分析')
-    expect(resultText(await set($, { name: 'churn', title: 'x', steps: [{ id: 'a', title: 'x' }] }))).toContain('受け付けました')
+    expect(resultText(await set($, { name: 'churn', title: 'x', goal: '判断に使える', steps: [{ id: 'a', title: 'x' }] }))).toContain('受け付けました')
   })
 })
 
@@ -359,7 +362,7 @@ test('/flow init の後、Claude が質問を返してターンを終えても�
   expect((await ui.find({ type: 'Text' }))?.text).toBe('フローを作成中 (/flow init)')
   await ui.unmount()
   // 次のターンで答えを受けて作れる
-  expect(resultText(await set($, { name: 'plan', title: '計画', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/plan.flow.yaml を作り')
+  expect(resultText(await set($, { name: 'plan', title: '計画', goal: '判断に使える', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/plan.flow.yaml を作り')
 })
 
 test('既存のフローがあっても、/flow init の間はターンの終わりに接続し直さない', async ($, on) => {
@@ -368,7 +371,7 @@ test('既存のフローがあっても、/flow init の間はターンの終わ
   await start($, w)
   await $.command.run({ command: 'flow', args: 'init' } as never)
   await endTurn($, w)
-  expect(resultText(await set($, { name: 'second', title: '2本目', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/second.flow.yaml を作り')
+  expect(resultText(await set($, { name: 'second', title: '2本目', goal: '判断に使える', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/second.flow.yaml を作り')
 })
 
 test('読めなくなったファイルが直ったら、ターンの終わりに戻る', async ($, on) => {
@@ -419,7 +422,7 @@ test('/clear の後に、新しい会話として探し直して接続する', a
 })
 
 describe('自動検出', () => {
-  test('最初の申告の前は成果物を拾わず、後は開いている横道に付ける', async ($, on) => {
+  test('最初の申告の前は成果物を拾わず、後はこのセッションの現在地の枝に付ける', async ($, on) => {
     const w = world(on)
     w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
     await start($, w)
@@ -429,7 +432,8 @@ describe('自動検出', () => {
     expect(w.flowAt('attrition').log.filter(l => l.event === 'artifact')).toHaveLength(0)
 
     await mark($, { event: 'start', target: 'q1' })
-    await mark($, { event: 'detour_open', detour: { title: '欠損の調査', kind: 'data' } })
+    await mark($, { event: 'start', target: 'missing', branch: { title: '欠損の調査', from: 'q1' } })
+    await endTurn($, w)
     w.state.changes = [
       { path: 'out/before.md', state: 'untracked' },
       { path: 'out/missing.md', state: 'untracked' },
@@ -438,9 +442,8 @@ describe('自動検出', () => {
     await turn($, w)
     await endTurn($, w)
     const flow = w.flowAt('attrition')
-    const q1 = flow.steps[1]?.items[0]
-    expect(q1?.artifacts).toEqual([])
-    expect(q1?.detours[0]?.artifacts).toEqual([{ path: 'out/missing.md', auto: true }])
+    expect(flow.steps[1]?.items[0]?.artifacts).toEqual([])
+    expect(flow.steps.find(s => s.id === 'missing')?.artifacts).toEqual([{ path: 'out/missing.md', auto: true }])
   })
 })
 
@@ -477,6 +480,7 @@ describe('自動検出(続き)', () => {
     w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
     await start($, w)
     await mark($, { event: 'start', target: 'q1' })
+    await turn($, w)
     w.state.changes = [{ path: 'out/', state: 'untracked' }]
     w.state.untrackedIn = { out: ['out/report.md'] }
     await endTurn($, w)
@@ -603,6 +607,7 @@ function wide(): Flow {
     {
       name: 'attrition',
       title: '離職率の分析',
+      goal: '離職率の要因を部会で説明できる',
       steps: [
         { id: 'plan', title: '計画' },
         { id: 'design', title: '分析設計' },
@@ -670,10 +675,10 @@ describe('ペインの図', () => {
       expect((await graphProps(ui))?.height).toBe(height)
       await ui.unmount()
     }
-    // 横道を開くと、その箱の分だけ伸びる
-    await mark($, { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } })
+    // 枝を分けると、その箱の分だけ伸びる(枝の箱は、折り返した題の 2 行と上下の線)
+    await mark($, { event: 'start', target: 'missing', branch: { title: '3月の欠損の調査', from: 'q2' } })
     const ui = await $.ui.mount(pane(60, 38))
-    expect((await graphProps(ui))?.height).toBe(13)
+    expect((await graphProps(ui))?.height).toBe(11)
     await ui.unmount()
   })
 
@@ -748,19 +753,18 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
-  test('横道を開くと現在地に寄せ、横道の箱の全体が図に入る', async ($, on) => {
+  test('枝に入ると現在地に寄せ、枝の箱の全体が図に入る。枝を終えると、本流の行に戻って寄せる', async ($, on) => {
     const w = world(on)
     await started($, w)
     const ui = await $.ui.mount(pane(40, 16))
     await drag(ui, [30, 3], [6, 3])
-    await mark($, { event: 'detour_open', target: 'q2', detour: { title: '3月の欠損の調査', kind: 'data' } })
+    await mark($, { event: 'start', target: 'missing', branch: { title: '3月の欠損の調査', from: 'q2' } })
     const lines = (await graphLines(ui)).join('\n')
-    expect(lines).toContain('↳ 3月の欠損の調')
-    expect(lines).toContain('データの異常・S2')
+    expect(lines).toContain('◐ 3月の欠損の調')
     expect(lines).toMatch(/╰─+╯\s*$/)
-    // 横道を閉じたときも現在地(工程の箱)に寄せる
+    // 枝を終えたときも現在地(工程の箱)に寄せる
     await drag(ui, [30, 3], [6, 3])
-    await mark($, { event: 'detour_close', target: 'd1', result: '除外' })
+    await mark($, { event: 'done', target: 'missing', note: '除外' })
     expect((await graphLines(ui))[0]).toMatch(/^◀ \+1 +\+1 ▶$/)
     await ui.unmount()
   })
@@ -915,6 +919,8 @@ describe('ペインの図', () => {
       return drawPane($$.ui.resolve(e), {
         flow: wide(),
         file: 'docs/flows/attrition.flow.yaml',
+        session: 'sess1111',
+        now: NOW,
         width: 40,
         rows: 20,
         working: false,
@@ -977,7 +983,7 @@ describe('セッションの印', () => {
     expect(w.state.copies).toEqual(['sess1111'])
     await ui.unmount()
     await mark($, { event: 'start', target: 'plan' })
-    expect(w.flowAt('attrition').sessions).toEqual([{ id: 'sess1111', full: 'sess1111-aaaa', started: '2026-12-10T09:00:00+09:00' }])
+    expect(w.flowAt('attrition').sessions).toEqual([{ id: 'sess1111', full: 'sess1111-aaaa', started: '2026-12-10T09:00:00+09:00', current: 'plan' }])
   })
 
   test('セッションが 5 つ以上あるときは、新しい 4 つの印と +N を出す', async ($, on) => {
@@ -1118,7 +1124,7 @@ describe('フローの自動の作成', () => {
     expect(first).toContain('docs/superpowers/specs/2026-12-10-report-design.md')
     expect(contextOf(await writeDoc($, `${ROOT}/docs/plan.md`))).toBe('')
     // 頼んだ後は、フローを作るツールが使える
-    expect(resultText(await set($, { name: 'report', title: 'レポート', source: 'docs/superpowers/specs/2026-12-10-report-design.md', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/report.flow.yaml を作り')
+    expect(resultText(await set($, { name: 'report', title: 'レポート', goal: '判断に使える', source: 'docs/superpowers/specs/2026-12-10-report-design.md', steps: [{ id: 'a', title: '設計' }] }))).toContain('docs/flows/report.flow.yaml を作り')
   })
 
   test('Edit で計画の文書を直したときも頼む', async ($, on) => {
@@ -1436,7 +1442,7 @@ describe('ブラウザの全体図', () => {
     const w = world(on)
     w.put(`${DIR}/.gitkeep`, '')
     await start($, w)
-    expect(resultText(await set($, { name: 'web', title: 'x', steps: [{ id: 'a', title: 'a' }] }))).toContain('init・off・web 以外')
+    expect(resultText(await set($, { name: 'web', title: 'x', goal: '判断に使える', steps: [{ id: 'a', title: 'a' }] }))).toContain('init・off・web 以外')
   })
 
   test('ターミナル以外の表示先では、全体図を書かない', async ($, on) => {
@@ -1449,5 +1455,205 @@ describe('ブラウザの全体図', () => {
     expect((await web($)).text).toBe('全体図は、ターミナルのセッションで開けます。')
     await turn($, w)
     expect([...w.files.keys()].some(p => p.startsWith('/home/me'))).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------- 本流と枝
+
+const OTHER = { now: '2026-12-10T10:00:00+09:00', session: 'other000' }
+/** 別のセッションの申告を、ファイルに直接書く */
+function markByOther(w: World, input: Parameters<typeof applyMark>[1]) {
+  const out = applyMark(touchSession(w.flowAt('attrition'), OTHER), input, OTHER)
+  if (!out.ok) throw new Error(out.reason)
+  w.put(`${DIR}/attrition.flow.yaml`, writeFlow(out.flow))
+}
+const bandText = async ($: $) => {
+  const ui = await $.ui.mount(band(200))
+  const text = [...(await ui.findAll({ type: 'Text' })).map(t => t.text), ...(await ui.findAll({ type: 'Client' })).map(c => (c.props.props as { text: string }).text)].join('|')
+  await ui.unmount()
+  return text
+}
+const BRANCH = { title: '別案の比較', from: 'q2' }
+
+describe('本流と枝', () => {
+  test('目標を達成した申告の結果に、終わっていない枝と、終わり方を決める依頼が出る', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await mark($, { event: 'start', target: 'alt', branch: BRANCH })
+    expect(resultText(await mark($, { event: 'done', target: 'q2', note: 'x' }))).toContain('終わっていない枝があります: alt(別案の比較')
+    for (const target of ['design', 'q1']) await mark($, { event: 'done', target, note: 'x' })
+    const last = resultText(await mark($, { event: 'done', target: 'report', note: 'x' }))
+    expect(last).toContain('目標「離職率の要因を部会で説明できる」を達成しました')
+    expect(last).toContain('終わり方')
+    expect(w.flowAt('attrition').status).toBe('active')
+    expect(resultText(await mark($, { event: 'done', target: 'alt', note: '採らない', to: 'report' }))).toContain('受け付けました')
+    expect(w.flowAt('attrition').status).toBe('done')
+  })
+
+  test('from の無い工程の追加は、目標と判断のしかたを返して受け付けない。移動は from で行う', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    const refused = resultText(await set($, { steps: [{ id: 'v2', title: '次の版' }] }))
+    expect(refused).toContain('工程「次の版」が本流か枝かを from で示す。目標は「離職率の要因を部会で説明できる」')
+    expect(resultText(await set($, { steps: [{ id: 'v2', title: '次の版', from: '' }] }))).toContain('受け付けました')
+    expect(resultText(await set($, { steps: [{ id: 'v2', from: 'report' }], note: '目標に要らない' }))).toContain('枝の行: v2')
+    expect(w.flowAt('attrition').log.at(-1)).toMatchObject({ event: 'move', note: '本流 → 枝(「レポート」から)。目標に要らない' })
+  })
+
+  test('split では、新しいフローを作って元の枝を見送りにし、接続は元のフローのまま。作れなければ元の枝を変えない', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await mark($, { event: 'start', target: 'alt', branch: BRANCH })
+    const input = { name: 'store', title: '店舗別', goal: '店舗別の要因が分かる', steps: [{ id: 'a', title: '集計' }], split: 'alt' }
+    const before = w.files.get(`${DIR}/attrition.flow.yaml`)?.text
+    // 枝でない id、作れない内容、すでにある名前
+    expect(resultText(await set($, { ...input, split: 'q1' }))).toContain('枝ではない')
+    expect(resultText(await set($, { ...input, goal: undefined }))).toContain('goal')
+    expect(resultText(await set($, { ...input, name: 'attrition' }))).toContain('受け付けませんでした')
+    expect(resultText(await set($, { split: 'alt' }))).toContain('受け付けませんでした')
+    expect(w.files.get(`${DIR}/attrition.flow.yaml`)?.text).toBe(before)
+    expect(w.files.has(`${DIR}/store.flow.yaml`)).toBe(false)
+
+    expect(resultText(await set($, input))).toContain('接続は元のフローのまま')
+    expect(w.flowAt('store').goal).toBe('店舗別の要因が分かる')
+    expect(w.flowAt('attrition').steps.find(s => s.id === 'alt')).toMatchObject({ status: 'skipped', done_note: '別のフロー store に分けた' })
+    expect(await bandText($)).toContain('分析設計')
+    expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('フロー「離職率の分析」')
+  })
+
+  test('ほかのセッションが同じ id を先に追加していたら、題の変更として当て直さずに断る', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    markByOther(w, { event: 'start', target: 'alt', branch: { title: '先の枝', from: 'q1' } })
+    expect(resultText(await set($, { steps: [{ id: 'alt', title: '別の作業', from: 'q2' }] }))).toContain('別のセッションが先に追加')
+    expect(w.flowAt('attrition').steps.find(s => s.id === 'alt')?.title).toBe('先の枝')
+  })
+
+  test('ほかのセッションが進めても、自分の現在地は変わらず、図を寄せ直さない。図に相手の印が出る', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const ui = await $.ui.mount(pane(60, 20))
+    const model = async () => ((await graphProps(ui))?.props as unknown as { model: { current: unknown; glow: string[] } }).model
+    await drag(ui, [30, 3], [20, 3])
+    const before = await model()
+    const line = (await graphLines(ui))[2]
+    markByOther(w, { event: 'start', target: 'q1' })
+    await w.clock.advance(3100)
+    await w.clock.settle()
+    expect([(await model()).current, (await model()).glow]).toEqual([before.current, before.glow])
+    const lines = await graphLines(ui)
+    expect(lines[2]).toBe(line)
+    expect(lines.join('\n')).toContain('S3')
+    await ui.unmount()
+    expect(await bandText($)).toContain('離職率の推移')
+  })
+
+  test('ほかのセッションの現在地だけが変わった読み直しでは、要約を伝え直さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    markByOther(w, { event: 'start', target: 'q1' })
+    expect((await submit($, 'a')).context ?? []).toHaveLength(1)
+    // 進行中の q2 に移っただけ(状態は変わらない)
+    markByOther(w, { event: 'start', target: 'q2' })
+    expect((await submit($, 'b')).context ?? []).toEqual([])
+    const status = resultText(await mark($, { event: 'start', target: 'q2' }))
+    expect(status).toContain('ほかのセッションの現在地: S3 離職率の推移')
+  })
+
+  test('ターンの中で現在地が変わったら、ターンの終わりに拾ったファイルを付けずに申告を頼む。申告済みのファイルは除く', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await turn($, w)
+    await mark($, { event: 'start', target: 'alt', branch: BRANCH })
+    w.state.changes = [{ path: 'out/alt.md', state: 'untracked' }, { path: 'out/other.md', state: 'untracked' }]
+    await mark($, { event: 'done', target: 'alt', note: '採らない', artifacts: [{ path: 'out/alt.md' }] })
+    await endTurn($, w)
+    const flow = w.flowAt('attrition')
+    // 枝を終えて、本流の行に戻っている
+    expect(flow.current).toBe('q2')
+    expect(flow.log.filter(l => l.event === 'artifact')).toEqual([])
+    const asked = ((await submit($, 'a')).context ?? []).join('\n')
+    expect(asked).toContain('out/other.md が作られた')
+    expect(asked).not.toContain('out/alt.md が')
+    // 次のターンでは、現在地の行に付ける
+    await turn($, w)
+    w.state.changes.push({ path: 'out/next.md', state: 'untracked' })
+    await endTurn($, w)
+    expect(w.flowAt('attrition').log.at(-1)).toMatchObject({ event: 'artifact', target: 'q2', note: 'out/next.md' })
+  })
+
+  test('目標の無いフローに接続すると、目標の案を登録する依頼が Claude 向けの文に入る', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow({ ...sample(), goal: '' }))
+    await start($, w)
+    const text = (await $.prompt.context({ blocks: [] })).blocks[0]?.text ?? ''
+    expect(text).toContain('目標がまだ無い')
+    expect(text).toContain('本流と枝: その作業をしないまま')
+    expect(resultText(await set($, { goal: '要因を説明できる' }))).toContain('目標:「要因を説明できる」')
+  })
+
+  test('version: 1 のフローの横道が枝として出て、最初の更新で version: 2 になる', async ($, on) => {
+    const w = world(on)
+    const path = `${DIR}/attrition.flow.yaml`
+    const text = ['version: 1', 'title: "旧"', 'status: "active"', 'current: "a"', 'updated: "x"', 'steps:', '  - id: "a"', '    title: "集計"', '    status: "doing"', '    detours:', '      - id: "d1"', '        title: "欠損"', '        kind: "data"', '        status: "open"', '        result: ""', ''].join('\n')
+    w.put(path, text)
+    await start($, w)
+    expect(await bandText($)).toContain('欠損')
+    expect(w.files.get(path)?.text).toBe(text)
+    await mark($, { event: 'done', target: 'd1', note: '入力漏れ' })
+    expect(w.files.get(path)?.text.startsWith('version: 2')).toBe(true)
+  })
+
+  test('下の領域は、先頭に目標を出し、工程では分かれた枝、枝では終わり方と分かれた元を出す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await mark($, { event: 'done', target: 'alt', note: '図を使う', to: 'report', branch: BRANCH })
+    const ui = await $.ui.mount(pane())
+    expect(await paneText(ui)).toContain('◎ 離職率の要因を部会で説明できる  本流 2/5')
+    await ui.post({ type: 'select', id: 'nb' }, { in: 'graph' })
+    expect(await paneText(ui)).toMatch(/枝\n {2}↱ 別案の比較 {2}「レポート」に合流\n {6}図を使う/)
+    await ui.post({ type: 'select', id: 'alt' }, { in: 'graph' })
+    const detail = await paneText(ui)
+    expect(detail).toContain('↱ 「レポート」に合流 · 分かれた元: 離職率の推移')
+    expect(detail).toContain('結論: 図を使う')
+    expect(detail).toContain('「レポート」に合流。図を使う')
+    await ui.unmount()
+  })
+})
+
+describe('全体図の枠の版', () => {
+  const old = (data: object) => `window.__FLOW_PAGE__ = ${JSON.stringify({ ...data, frame: FRAME_VERSION - 1, graph: 'OLD' })};\n`
+
+  test('古い枠のページは、作業中だけの書き込みでも、枠と図を最新のフローから作り直す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    w.put(`${PAGE}/flow.html`, 'old frame')
+    w.put(`${PAGE}/flow.data.js`, old(pageData(w) ?? {}))
+    await turn($, w)
+    expect(w.files.get(`${PAGE}/flow.html`)?.text).toContain('<!DOCTYPE html>')
+    expect(pageData(w)).toMatchObject({ frame: FRAME_VERSION })
+    expect(pageData(w)?.graph).toContain('data-id="nb"')
+  })
+
+  test('フローの版が最後に読んだ版と異なる間は、古い枠のページを書かずに次の機会に回す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await web($)
+    const text = old(pageData(w) ?? {})
+    w.put(`${PAGE}/flow.html`, 'old frame')
+    w.put(`${PAGE}/flow.data.js`, text)
+    markByOther(w, { event: 'start', target: 'q1' })
+    await turn($, w)
+    expect([w.files.get(`${PAGE}/flow.html`)?.text, w.files.get(`${PAGE}/flow.data.js`)?.text]).toEqual(['old frame', text])
+    // 3 秒おきの読み直しの後に書く
+    await w.clock.advance(3100)
+    await w.clock.settle()
+    expect(pageData(w)?.frame).toBe(FRAME_VERSION)
+    expect(w.files.get(`${PAGE}/flow.html`)?.text).toContain('<!DOCTYPE html>')
   })
 })

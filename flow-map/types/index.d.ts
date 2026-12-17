@@ -118,6 +118,8 @@ declare module 'claude-code' {
       baseline: string[]
       /** このターンに Write で拾ったファイル */
       picked: string[]
+      /** このターンの中で、このセッションの現在地が変わったか */
+      moved: boolean
       /** 主の会話のターンの実行中か */
       working: boolean
       /** 作業ツリーの基準を取れたか */
