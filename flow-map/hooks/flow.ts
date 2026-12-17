@@ -602,7 +602,7 @@ export function applyMark(flow: Flow, input: MarkInput, ctx: Context): Outcome {
 function addBranch(flow: Flow, id: string, input: BranchInput, ctx: Context): Outcome {
   if (!ID_PATTERN.test(id)) return { ok: false, reason: `id は半角の英小文字・数字・- で書く(${id})` }
   if (findRow(flow, id)) return { ok: false, reason: `${describe(flow, id)} はすでにあります。branch を付けずに申告するか、別の id にする` }
-  const title = input.title?.trim() ?? ''
+  const title = oneLine(input.title)
   if (title === '') return { ok: false, reason: 'branch.title(枝の題)を書く' }
   const from = input.from?.trim() ?? ''
   if (from === '') return { ok: false, reason: 'branch.from(分かれた元の、本流の工程か項目の id)を書く。本流の工程は flow_set で追加する' }
@@ -720,12 +720,12 @@ export type SetInput = {
   note?: string
 }
 
-/** 目標は 1 行で持つ */
+/** 目標・題・完了条件は 1 行で持つ(1 行表示と箱の中で改行しないため) */
 const oneLine = (text: string | undefined) => (text ?? '').replace(/\s*\n\s*/g, ' ').trim()
 
 /** 新しいフローを作る(flow_set の作るとき) */
 export function createFlow(input: SetInput, ctx: Context): Outcome {
-  const title = input.title?.trim() ?? ''
+  const title = oneLine(input.title)
   if (title === '') return { ok: false, reason: 'フローを作るときは title を書く' }
   const goal = oneLine(input.goal)
   if (goal === '') return { ok: false, reason: 'フローを作るときは goal(目標。何のための作業かを 1 行)を書く' }
@@ -764,9 +764,10 @@ export function applySet(flow: Flow, input: SetInput, ctx: Context, added: Reado
   const note = input.note?.trim() ?? ''
   const logs: LogEntry[] = []
   let next = flow
-  if (input.title !== undefined && input.title.trim() !== '' && input.title.trim() !== flow.title) {
-    next = { ...next, title: input.title.trim() }
-    logs.push(entry(ctx, 'edit', '', input.title.trim(), note))
+  const title = oneLine(input.title)
+  if (title !== '' && title !== flow.title) {
+    next = { ...next, title }
+    logs.push(entry(ctx, 'edit', '', title, note))
   }
   const goal = oneLine(input.goal)
   if (goal !== '' && goal !== flow.goal) {
@@ -851,7 +852,7 @@ function applySteps(flow: Flow, inputs: readonly StepInput[], ctx: Context, note
       lost.add(owner.id)
       after = input.after?.trim() || owner.id
     } else {
-      const title = input.title?.trim() ?? ''
+      const title = oneLine(input.title)
       if (title === '') return { ok: false, reason: `新しい工程 ${id} に title を書く` }
       if (from === undefined && isUpdate) return { ok: false, reason: askFrom(flow, title) }
       step = { ...newRow(id, title, input.done_when), items: [], ...(from ? { from } : {}) }
@@ -873,7 +874,7 @@ function applySteps(flow: Flow, inputs: readonly StepInput[], ctx: Context, note
         continue
       }
       if (isBranch(step) && isEnded(step)) return { ok: false, reason: `枝 ${id}(${step.title})は終わっているので、項目 ${itemId} を追加できない。flow_mark で枝を reopen してから追加する` }
-      const title = itemInput.title?.trim() ?? ''
+      const title = oneLine(itemInput.title)
       if (title === '') return { ok: false, reason: `新しい項目 ${itemId} に title を書く` }
       const item = newRow(itemId, title, itemInput.done_when)
       const placed = insertAfter(step.items, item, itemInput.after)
@@ -913,14 +914,14 @@ function toMain({ from: _from, to: _to, kind: _kind, ...step }: Step): Step {
 }
 
 function newRow(id: string, title: string, doneWhen: string | undefined): Item {
-  return { id, title, status: 'todo', done_when: doneWhen?.trim() ?? '', done_note: '', artifacts: [] }
+  return { id, title, status: 'todo', done_when: oneLine(doneWhen), done_note: '', artifacts: [] }
 }
 
 function editRow<T extends Item>(row: T, input: RowInput): { row: T; isChanged: boolean } {
   let next = row
-  const title = input.title?.trim()
+  const title = oneLine(input.title)
   if (title && title !== row.title) next = { ...next, title }
-  const doneWhen = input.done_when?.trim()
+  const doneWhen = input.done_when === undefined ? undefined : oneLine(input.done_when)
   if (doneWhen !== undefined && doneWhen !== row.done_when) next = { ...next, done_when: doneWhen }
   return { row: next, isChanged: next !== row }
 }

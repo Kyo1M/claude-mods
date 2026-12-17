@@ -42,7 +42,8 @@ const FRAME_MS = 125
 const FRAMES_PER_CYCLE = 16
 
 const keyOf = (model: GraphModel) => {
-  const target = currentTarget(model)
+  // 現在地が空の間は、代わりの基準(終わっていない最初の工程)が変わっても寄せ直さない
+  const target = model.current
   // 同じ工程の中で現在の行が変わったときも寄せ直すよう、光を当てる行も含める
   return target ? `${target.step}/${target.box}/${model.glow.join(',')}` : ''
 }

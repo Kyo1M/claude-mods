@@ -73,5 +73,6 @@ test('折り返しても文字が欠けず、どの行も幅を超えない。�
     lines.forEach((line, i) => expect(displayWidth(line)).toBeLessThanOrEqual(i === 0 ? 16 : 14))
     expect(lines.join('').replaceAll(' ', '')).toBe(text.replaceAll(' ', ''))
   }
+  expect(wrapToWidth('1行目\n 2行目', 20, 20)).toEqual(['1行目 2行目'])
   expect(wrapToWidth('trend of store', 10, 10)).toEqual(['trend of', 'store'])
 })

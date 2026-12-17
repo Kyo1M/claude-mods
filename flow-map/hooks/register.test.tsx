@@ -772,6 +772,23 @@ describe('ペインの図', () => {
     await ui.unmount()
   })
 
+  test('現在地が空の間は、ほかのセッションが工程を終えても、ドラッグした位置を保つ', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await mark($, { event: 'done', target: 'q2', note: 'x' })
+    const ui = await $.ui.mount(pane(40, 20))
+    await drag(ui, [4, 3], [34, 3])
+    const head = (await graphLines(ui))[0]
+    const other = { now: '2026-12-10T11:00:00+09:00', session: 'other000' }
+    const done = applyMark(touchSession(w.flowAt('attrition'), other), { event: 'done', target: 'q1', note: 'y' }, other)
+    if (!done.ok) throw new Error(done.reason)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(done.flow))
+    await w.clock.advance(3000)
+    expect(w.flowAt('attrition').steps.find(s => s.id === 'nb')?.status).toBe('done')
+    expect((await graphLines(ui))[0]).toBe(head)
+    await ui.unmount()
+  })
+
   test('同じ工程の中で現在の行が変わったときも、現在地に寄せ直す', async ($, on) => {
     const w = world(on)
     await started($, w)

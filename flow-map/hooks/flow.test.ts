@@ -828,3 +828,8 @@ test('項目の from・to と、文字列でない from を検査で止める(�
   expect(readFlow(text.replace('    from: "q4"\n', '    from: []\n')).ok).toBe(false)
   expect(readFlow(text).ok).toBe(true)
 })
+
+test('題と完了条件の改行は空白にする', () => {
+  const flow = ok(set(ok(mark(made(), { event: 'start', target: 'alt', branch: { title: '別案\nの続き', from: 'q1', done_when: '表が\nある' } })), { title: '離職率\nの分析', steps: [{ id: 'x', title: '追加\nの調査', from: '' }] }))
+  expect([flow.title, stepOf(flow, 'alt').title, stepOf(flow, 'alt').done_when, stepOf(flow, 'x').title]).toEqual(['離職率 の分析', '別案 の続き', '表が ある', '追加 の調査'])
+})
