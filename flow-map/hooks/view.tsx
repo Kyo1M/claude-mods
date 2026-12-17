@@ -8,7 +8,7 @@ import type { Elements, RenderElement } from 'claude-code'
 import type { FlowMapMove, FlowMapSelection } from '../types'
 import { branchesOf, currentOf, findRow, isAchieved, isBranch, isEnded, titleOf } from './flow'
 import type { Artifact, Flow, Item, LogEntry, Step } from './flow'
-import { graphHeight, graphModel } from './layout'
+import { graphHeight, graphModel, wrapHanging } from './layout'
 import { COLOR, STATUS_COLOR } from './palette'
 import { bandBranches, bandLeft, bandModel, branchEnding, branchMark, EVENT_LABEL, goalText, itemCount, KIND_LABEL, MARK, sessionLabel, shortTime, STALE_TURNS, stepCount } from './summary'
 import type { Band } from './summary'
@@ -267,7 +267,9 @@ export function drawPane(els: Els, args: PaneArgs): RenderElement {
   const goalLine = (): RenderElement => {
     const achieved = isAchieved(flow)
     const count = stepCount(flow)
-    return <Text color={achieved ? COLOR.done : COLOR.accent}>{`${achieved ? '✓' : '◎'} ${goalText(flow)}  本流 ${count.done}/${count.total}`}</Text>
+    // 空白の無い長い目標が、印の後ろでまるごと次の行に送られないよう、桁数で折り返しておく
+    const lines = wrapHanging(`${achieved ? '✓' : '◎'} ${goalText(flow)}  本流 ${count.done}/${count.total}`, args.width, args.width)
+    return <Text color={achieved ? COLOR.done : COLOR.accent}>{lines.join('\n')}</Text>
   }
 
   let body: RenderElement[]

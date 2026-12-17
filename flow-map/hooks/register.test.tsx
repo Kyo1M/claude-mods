@@ -4,6 +4,7 @@ import type { Mounted, MountTarget, TestBody } from 'claude-code/testing'
 import { applyMark, createFlow, readFlow, touchSession, writeFlow } from './flow'
 import type { Flow } from './flow'
 import { dataText, FRAME_VERSION, homeBase, pageBody, pageDir, parseData } from './page'
+import { displayWidth } from './shimmer'
 import { drawPane } from './view'
 
 type On = Parameters<TestBody>[1]
@@ -1752,6 +1753,19 @@ describe('本流と枝', () => {
     expect(detail).toContain('↱ 「レポート」に合流 · 分かれた元: 離職率の推移')
     expect(detail).toContain('結論: 図を使う')
     expect(detail).toContain('「レポート」に合流。図を使う')
+    await ui.unmount()
+  })
+
+  test('長い目標は、印の後ろから桁数で折り返す', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    await set($, { goal: '長い作業の流れと現在地を、別のセッションやブラウザからも同じ図で確認できる' })
+    const ui = await $.ui.mount(pane(40, 20))
+    const goal = (await ui.findAll({ type: 'Text' })).map(t => t.text).find(t => t.startsWith('◎ 長い作業') && t.includes('本流'))
+    const lines = (goal ?? '').split('\n')
+    expect(lines.length).toBeGreaterThan(1)
+    expect(lines[0]).toMatch(/^◎ 長い作業の流れ/)
+    for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(40)
     await ui.unmount()
   })
 })
