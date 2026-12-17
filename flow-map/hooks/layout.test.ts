@@ -168,6 +168,12 @@ describe('図の中身', () => {
     expect(marksOf(by(base, 'design'))).toEqual(['design: S2'])
     expect(marksOf(by(branched(), 'later'))).toEqual(['later: S2'])
     expect(marksOf(by(base, 'q3'), NOW + PLACE_TTL_MS)).toEqual([])
+    // 同じ行にいるセッションが多いときは、箱に入る分と残りの数を出し、状態の印と罫線を残す
+    let crowd = base
+    for (let i = 2; i <= 8; i += 1) crowd = by(crowd, 'design', { ...other, session: `cccc000${i}` })
+    const crowded = layoutGraph(graphModel(crowd), 60)
+    const lines = [...crowded.rows.keys()].map(y => rowText(crowded, y)).join('\n')
+    expect(lines).toMatch(/│ ◐ 分析設計 S2 \+6 │/)
     // 印は ↳ の左に並ぶ
     const layout = layoutGraph(graphModel(by(flowWith(DOING), 'q2')), 60)
     expect([...layout.rows.keys()].map(y => rowText(layout, y)).join('\n')).toMatch(/◐ 問い2の離 S2 ↳ │/)

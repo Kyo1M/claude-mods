@@ -89,6 +89,16 @@ describe('全体図の中身', () => {
     expect(q2).not.toContain('class="sb"')
   })
 
+  test('枝を進めたセッションの印も、経路の順に重複なく付く', () => {
+    let flow = ok(applyMark(sample(), { event: 'start', target: 'missing' }, S1))
+    flow = ok(applyMark(flow, { event: 'done', target: 'missing', note: '入力漏れ' }, S2))
+    expect(progressedBy(flow, 'missing')).toEqual(['bbbb2222', 'aaaa1111'])
+    const box = boxOf(body(flow).graph, 'missing')
+    expect(box.indexOf('>S2<')).toBeGreaterThan(-1)
+    expect(box.indexOf('>S1<')).toBeGreaterThan(box.indexOf('>S2<'))
+    expect(box.match(/class="sb"/g)).toHaveLength(2)
+  })
+
   test('印に完全な ID が入り、無ければ先頭 8 桁が入る', () => {
     const { graph, sessions } = body(sample())
     expect(graph).toContain(`data-copy="${S1.full}"`)
@@ -237,6 +247,20 @@ describe('ページに出す現在地', () => {
   test('前の申告から 12 時間を過ぎていても、作業中のセッションの現在地は出す', () => {
     const later = NOW + PLACE_TTL_MS + 1000
     expect(visible({ ...both(), working: [{ session: 'aaaa1111', since: later }] }, later).map(p => p.label)).toEqual(['S1'])
+  })
+
+  test('状態の申告がまだ無いセッションの現在地は、作業中の間だけ出す', () => {
+    const S3: Context = { now: S2.now, session: 'cccc3333' }
+    const data = body(ok(applySet(touchSession(sample(), S3), { goal: '新しい目標' }, S3)))
+    expect(visible({ ...data, working: [] }, NOW).map(p => p.label)).toEqual(['S2'])
+    expect(visible({ ...data, working: [{ session: 'cccc3333', since: NOW }] }, NOW).map(p => [p.label, p.row, p.working])).toEqual([
+      ['S3', 'missing', true],
+      ['S2', 'missing', false],
+    ])
+    // 現在地が進行中でない行を指すときは、作業中でも出さない
+    const stale = sample()
+    const pointed = body({ ...stale, sessions: stale.sessions.map(s => (s.id === 'aaaa1111' ? { ...s, current: 'design' } : s)) })
+    expect(visible({ ...pointed, working: [{ session: 'aaaa1111', since: NOW }] }, NOW).map(p => p.label)).toEqual(['S2'])
   })
 
   test('行がまだ無い作業中のセッションは、フローの current を使い、先頭 8 桁で出す。現在地が空のセッションは出さない', () => {

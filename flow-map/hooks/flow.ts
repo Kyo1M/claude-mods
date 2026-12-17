@@ -110,6 +110,7 @@ export function readFlow(text: string): ReadResult {
     for (const rawItem of rawItems ?? []) {
       const item = readRow(rawItem, ids)
       if (!item.ok) return fail(item.at ?? rawItem, item.reason)
+      if (version === 2 && isMap(rawItem) && ['from', 'to', 'kind'].some(key => rawItem[key] !== undefined)) return fail(rawItem, `項目 ${item.row.id} に from・to・kind は付けられません`)
       items.push(item.row)
       rows.push([item.row.id, rawItem])
     }
@@ -220,6 +221,8 @@ type BranchKeys = Pick<Step, 'from' | 'to' | 'kind'>
 /** 枝のキー(from・to・kind)を読む。from の無い行では、to も kind も付けられない */
 function readBranchKeys(raw: YamlValue): { ok: true; keys: BranchKeys } | { ok: false; reason: string } {
   if (!isMap(raw)) return { ok: true, keys: {} }
+  const broken = ['from', 'to', 'kind'].find(key => raw[key] !== undefined && raw[key] !== null && typeof raw[key] === 'object')
+  if (broken) return { ok: false, reason: `${broken} が文字列ではありません` }
   const from = optionalString(raw.from)
   const to = optionalString(raw.to)
   const kind = optionalString(raw.kind)
@@ -839,6 +842,7 @@ function applySteps(flow: Flow, inputs: readonly StepInput[], ctx: Context, note
       const item = owner.items.find(i => i.id === id) as Item
       if (from === undefined) return { ok: false, reason: `${id} は「${owner.title}」の項目。枝にするときは from(分かれた元の id)を付ける。題や完了条件を直すときは、工程 ${owner.id} の items に書く` }
       if (from === '') return { ok: false, reason: `${id} は「${owner.title}」の項目なので、本流の工程には移せない。枝にするときは from に分かれた元の id を書く` }
+      if ((input.items ?? []).length > 0) return { ok: false, reason: `${id} は項目なので、枝に移す申告に items は付けられない。移した後に、別の申告で枝の項目を追加する` }
       const edited = editRow(item, input)
       if (edited.isChanged) logs.push(entry(ctx, 'edit', id, edited.row.title, note))
       logs.push({ id, title: edited.row.title, before: `「${owner.title}」の項目`, from })
@@ -903,9 +907,9 @@ function applySteps(flow: Flow, inputs: readonly StepInput[], ctx: Context, note
   return { ok: true, flow: { ...flow, steps, log: [...flow.log, ...written], updated: ctx.now } }
 }
 
-/** 枝を本流の工程にする。項目を持つ工程の状態は、この後で項目から決め直す */
+/** 枝を本流の工程にする。項目を持つ工程の状態は、この後で項目から決め直す(枝の終わりの結論は経路だけに残す) */
 function toMain({ from: _from, to: _to, kind: _kind, ...step }: Step): Step {
-  return step
+  return step.items.length > 0 ? { ...step, done_note: '' } : step
 }
 
 function newRow(id: string, title: string, doneWhen: string | undefined): Item {

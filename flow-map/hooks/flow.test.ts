@@ -189,6 +189,11 @@ describe('状態の移り方', () => {
     expect(row(flow, 'q4').status).toBe('skipped')
     expect(flow.current).toBe('')
     expect(no(mark(flow, { event: 'skip', target: 'q4', note: 'x' }))).toMatch(/skip できるのは/)
+    expect(no(mark(flow, { event: 'done', target: 'q4', note: 'x' }))).toMatch(/done にできるのは/)
+    expect(row(ok(mark(flow, { event: 'reopen', target: 'q4' })), 'q4').status).toBe('doing')
+    flow = ok(mark(flow, { event: 'done', target: 'q1', note: 'x' }))
+    expect(no(mark(flow, { event: 'done', target: 'q1', note: 'x' }))).toMatch(/done にできるのは/)
+    expect(no(mark(flow, { event: 'skip', target: 'q1', note: 'x' }))).toMatch(/skip できるのは/)
   })
 
   test('reopen は done・skipped の行を doing に戻し、メモと成果物を残す', () => {
@@ -649,10 +654,12 @@ describe('本流と枝の間の移動', () => {
     expect(back.log.at(-1)?.note).toBe('枝(「離職率の推移」から) → 本流')
     // 項目がすべて見送りなら、見送りになる
     const skipped = ok(mark(branched(), { event: 'done', target: 'by-store', note: 'y' }))
-    expect(stepOf(ok(set(skipped, { steps: [{ id: 'by-store', from: '' }] })), 'by-store').status).toBe('skipped')
+    // 枝への終わりの申告(結論)は経路だけに残る
+    expect(stepOf(ok(set(skipped, { steps: [{ id: 'by-store', from: '' }] })), 'by-store')).toMatchObject({ status: 'skipped', done_note: '' })
     // 項目を持たない枝は、状態がそのまま残る
-    const alt = ok(mark(made(), { event: 'done', target: 'alt', note: 'z', branch: { title: '別案', from: 'q1' } }))
-    expect(stepOf(ok(set(alt, { steps: [{ id: 'alt', from: '' }] })), 'alt')).toMatchObject({ status: 'done', done_note: 'z' })
+    const alt = ok(mark(made(), { event: 'done', target: 'alt', note: 'z', artifacts: [{ path: 'alt.md' }], branch: { title: '別案', from: 'q1' } }))
+    expect(stepOf(ok(set(alt, { steps: [{ id: 'alt', from: '' }] })), 'alt')).toMatchObject({ status: 'done', done_note: 'z', artifacts: [{ path: 'alt.md' }] })
+    expect(stepOf(ok(set(alt, { steps: [{ id: 'alt', from: 'design' }] })), 'alt')).toMatchObject({ from: 'design', status: 'done', artifacts: [{ path: 'alt.md' }] })
   })
 
   test('項目から枝へ:親の工程の直後に、項目を持たない枝として出る。現在地は変わらない', () => {
@@ -669,6 +676,7 @@ describe('本流と枝の間の移動', () => {
     expect(stepOf(flow, 'notebook').status).toBe('todo')
     expect(flow.log.at(-1)).toMatchObject({ event: 'move', target: 'q4', note: '「notebook」の項目 → 枝(「対象の基本情報」から)' })
     expect(no(set(base, { steps: [{ id: 'q4', from: '' }] }))).toMatch(/本流の工程には移せない/)
+    expect(no(set(base, { steps: [{ id: 'q4', from: 'q1', items: [{ id: 'i', title: '追加' }] }] }))).toMatch(/items は付けられない/)
     expect(no(set(base, { steps: [{ id: 'notebook', items: [{ id: 'q4', from: 'q1' }] }] }))).toMatch(/items の中に書けない/)
   })
 
@@ -809,4 +817,14 @@ log:
       expect(!read.ok && read.reason).toMatch(why)
     }
   })
+})
+
+test('項目の from・to と、文字列でない from を検査で止める(読み捨てて次の更新で消さない)', () => {
+  const text = writeFlow(branched())
+  for (const key of ['from: "q1"', 'to: "report"', 'kind: "data"']) {
+    const read = readFlow(text.replace('      - id: "q4"\n', `      - id: "q4"\n        ${key}\n`))
+    expect(read.ok).toBe(false)
+  }
+  expect(readFlow(text.replace('    from: "q4"\n', '    from: []\n')).ok).toBe(false)
+  expect(readFlow(text).ok).toBe(true)
 })

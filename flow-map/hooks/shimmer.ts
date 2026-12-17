@@ -83,8 +83,10 @@ export function wrapToWidth(text: string, first: number, rest: number): string[]
     if (w > 0 && used + w > limit() && line !== '') {
       let carry = ''
       const space = line.lastIndexOf(' ')
-      if (/[!-~]/.test(ch) && space > 0 && /^[!-~]+$/.test(line.slice(space + 1))) {
-        carry = line.slice(space + 1)
+      const word = line.slice(space + 1)
+      // 送った語が次の行に収まらないときは、語の途中で折り返す(送ると行の幅を超えるため)
+      if (/[!-~]/.test(ch) && space > 0 && /^[!-~]+$/.test(word) && displayWidth(word) + w <= Math.max(1, rest)) {
+        carry = word
         line = line.slice(0, space)
       }
       lines.push(line.replace(/ +$/, ''))

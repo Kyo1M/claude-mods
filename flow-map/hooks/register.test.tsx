@@ -3,7 +3,7 @@ import type { Mounted, MountTarget, TestBody } from 'claude-code/testing'
 
 import { applyMark, createFlow, readFlow, touchSession, writeFlow } from './flow'
 import type { Flow } from './flow'
-import { FRAME_VERSION, homeBase, pageDir, parseData } from './page'
+import { dataText, FRAME_VERSION, homeBase, pageBody, pageDir, parseData } from './page'
 import { drawPane } from './view'
 
 type On = Parameters<TestBody>[1]
@@ -39,6 +39,8 @@ function world(on: On) {
     sessionId: 'sess1111-aaaa',
     messages: [] as unknown[],
     changes: [] as { path: string; state: 'untracked' | 'added' }[],
+    /** 作業ツリーの状態を読めなくする */
+    failStatus: false,
     tools: [] as string[],
     opened: [] as string[],
     focused: 0,
@@ -84,7 +86,10 @@ function world(on: On) {
   })
   on('session.machine', () => ({ value: { sysname: 'Darwin' } as never }))
   on('vcs.detect', () => ({ vcs: 'git', root: ROOT, mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null }))
-  on('vcs.status', () => ({ changes: state.changes, unpublished: 0 }))
+  on('vcs.status', () => {
+    if (state.failStatus) throw new Error('git status failed')
+    return { changes: state.changes, unpublished: 0 }
+  })
   on('fs.stat', (_, e) => {
     // 数えるのはリポジトリの中だけ(全体図のページの確認は数えない)
     if (e.path.startsWith(ROOT)) state.stats += 1
@@ -448,6 +453,42 @@ describe('自動検出', () => {
 })
 
 describe('自動検出(続き)', () => {
+  test('枝の項目で作業しているときは、その項目にだけ付ける', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await mark($, { event: 'start', target: 'q1' })
+    await set($, { steps: [{ id: 'alt', title: '別案', from: 'q1', items: [{ id: 'alt-a', title: '表' }] }] })
+    await mark($, { event: 'start', target: 'alt-a' })
+    await endTurn($, w)
+    await turn($, w)
+    w.state.changes = [{ path: 'out/alt.md', state: 'untracked' }]
+    await endTurn($, w)
+    const flow = w.flowAt('attrition')
+    const alt = flow.steps.find(s => s.id === 'alt')
+    expect(alt?.items[0]?.artifacts).toEqual([{ path: 'out/alt.md', auto: true }])
+    expect([alt?.artifacts, flow.steps[1]?.items[0]?.artifacts]).toEqual([[], []])
+  })
+
+  test('現在地が変わったターンで作業ツリーを読めなかったときは、次のターンでも付けずに申告を頼む', async ($, on) => {
+    const w = world(on)
+    w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
+    await start($, w)
+    await mark($, { event: 'start', target: 'q1' })
+    await mark($, { event: 'start', target: 'alt', branch: { title: '別案', from: 'q1' } })
+    await endTurn($, w)
+    await turn($, w)
+    w.state.changes = [{ path: 'out/alt.md', state: 'untracked' }]
+    await mark($, { event: 'done', target: 'alt', note: '採らない' })
+    w.state.failStatus = true
+    await endTurn($, w)
+    w.state.failStatus = false
+    await turn($, w)
+    await endTurn($, w)
+    expect(w.flowAt('attrition').log.filter(l => l.event === 'artifact')).toEqual([])
+    expect(((await submit($, '続けて')).context ?? []).join('\n')).toContain('out/alt.md')
+  })
+
   test('現在地が空のときに Write で作ったファイルは、次のプロンプトで Claude に申告を頼む。/flow off で取り消す', async ($, on) => {
     const w = world(on)
     w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
@@ -480,6 +521,7 @@ describe('自動検出(続き)', () => {
     w.put(`${DIR}/attrition.flow.yaml`, writeFlow(sample()))
     await start($, w)
     await mark($, { event: 'start', target: 'q1' })
+    await endTurn($, w)
     await turn($, w)
     w.state.changes = [{ path: 'out/', state: 'untracked' }]
     w.state.untrackedIn = { out: ['out/report.md'] }
@@ -1096,6 +1138,22 @@ describe('ほかのセッションの更新(続き)', () => {
     expect((await back.findAll({ type: 'Text' })).map(t => t.text).join('')).toContain('いま:')
     await back.unmount()
   })
+
+  test('接続先のファイルが一時的に無い間は、ほかの進行中のフローに移らない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const path = `${DIR}/attrition.flow.yaml`
+    const text = w.files.get(path)?.text ?? ''
+    w.files.delete(path)
+    w.put(`${DIR}/other.flow.yaml`, writeFlow(sample('別の分析')))
+    const other = w.files.get(`${DIR}/other.flow.yaml`)?.text
+    await w.clock.advance(3000)
+    expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('受け付けませんでした')
+    w.put(path, text)
+    await w.clock.advance(3000)
+    expect(resultText(await mark($, { event: 'start', target: 'q1' }))).toContain('離職率の分析')
+    expect(w.files.get(`${DIR}/other.flow.yaml`)?.text).toBe(other)
+  })
 })
 
 test('読めない状態の間は、接続先のファイルが変わったときだけ接続の処理をやり直す', async ($, on) => {
@@ -1237,6 +1295,59 @@ describe('ブラウザの全体図', () => {
     await turn($, w)
     expect(raced).toBe(true)
     expect(pageData(w)?.working.map(x => x.session).sort()).toEqual(['other000', 'sess1111'])
+  })
+
+  test('一度も全体図を開いていないセッションも、接続した後に別のセッションが作ったページを更新する', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const path = `${DIR}/attrition.flow.yaml`
+    const body = pageBody(w.flowAt('attrition'), ROOT, 'docs/flows/attrition.flow.yaml')
+    w.put(`${PAGE}/flow.html`, 'frame')
+    w.put(`${PAGE}/flow.data.js`, dataText({ frame: FRAME_VERSION, written: 'w', ...body, working: [] }))
+    await turn($, w)
+    expect(pageData(w)?.working.map(x => x.session)).toEqual(['sess1111'])
+    await mark($, { event: 'done', target: 'q2', note: '推移を確認' })
+    await w.clock.settle()
+    expect(pageData(w)?.log).toContain('推移を確認')
+    expect(w.files.has(path)).toBe(true)
+  })
+
+  test('古い枠のページは、フローのファイルが無い間と、読んだ後に変わった間は書き直さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const path = `${DIR}/attrition.flow.yaml`
+    const body = pageBody(w.flowAt('attrition'), ROOT, 'docs/flows/attrition.flow.yaml')
+    const old = dataText({ frame: FRAME_VERSION - 1, written: 'w', ...body, working: [] })
+    w.put(`${PAGE}/flow.html`, 'old frame')
+    w.put(`${PAGE}/flow.data.js`, old)
+    const text = w.files.get(path)?.text ?? ''
+    w.put(path, text.replace('離職率の分析', '新しい題'))
+    await turn($, w)
+    expect(w.files.get(`${PAGE}/flow.data.js`)?.text).toBe(old)
+    w.files.delete(path)
+    await turn($, w)
+    expect([w.files.get(`${PAGE}/flow.html`)?.text, w.files.get(`${PAGE}/flow.data.js`)?.text]).toEqual(['old frame', old])
+  })
+
+  test('中身を読んだ後に、ほかのセッションが新しい枠を書いていたら戻さない', async ($, on) => {
+    const w = world(on)
+    await started($, w)
+    const body = pageBody(w.flowAt('attrition'), ROOT, 'docs/flows/attrition.flow.yaml')
+    const newer = `window.__FLOW_PAGE__ = {"frame":${FRAME_VERSION + 1},"shape":"new"};\n`
+    w.put(`${PAGE}/flow.html`, 'old frame')
+    w.put(`${PAGE}/flow.data.js`, dataText({ frame: FRAME_VERSION - 1, written: 'w', ...body, working: [] }))
+    let raced = false
+    w.state.afterRead = path => {
+      if (!path.endsWith('flow.data.js')) return
+      raced = true
+      w.put(`${PAGE}/flow.html`, 'newer frame')
+      w.put(path, newer)
+    }
+    await turn($, w)
+    await w.clock.advance(300)
+    await w.clock.settle()
+    expect(raced).toBe(true)
+    expect([w.files.get(`${PAGE}/flow.html`)?.text, w.files.get(`${PAGE}/flow.data.js`)?.text]).toEqual(['newer frame', newer])
   })
 
   test('mod のデータのフォルダにあるページにも、開く操作をしていないセッションが書く', async ($, on) => {

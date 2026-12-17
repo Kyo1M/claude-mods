@@ -265,6 +265,7 @@ async function attach($: EngineInterface, file: string, flow: Flow, tell: 'conte
   // (読めない状態や一時的に無かった状態から同じフローに戻ったときは戻さない)
   if (paneFile !== undefined && paneFile !== file) await resetPane($)
   paneFile = file
+  seenVersion = version
   await update($, stView, (): FlowMapView => ({ kind: 'connected', file, flow }))
   syncPoll($)
   const root = await read($, stRoot)
@@ -363,7 +364,8 @@ async function connect($: EngineInterface): Promise<void> {
   if (link?.mode === 'connected' && isFlowLink(link.file)) {
     const loaded = await load($, root, link.file)
     if (loaded.ok) return attach($, link.file, loaded.flow, tell, loaded.version)
-    if (!loaded.missing) return detach($, { kind: 'error', message: loaded.message })
+    // 一時的に無い間(ブランチの切り替えなど)は、ほかのフローに移らずに戻るのを待つ(別のフローに成果物を付けないため)
+    return detach($, loaded.missing ? { kind: 'none' } : { kind: 'error', message: loaded.message })
   }
   const found = await scan($, root)
   const active = found.filter(f => f.loaded.ok && f.loaded.flow.status === 'active')
@@ -420,11 +422,15 @@ const sameFile = (view: FlowMapView, file: string) => view.kind === 'connected' 
 
 type Written = { ok: true; flow: Flow; outcome: Accepted } | { ok: false; reason: string; flow?: Flow }
 
-/** フローを更新して書く。読んだときの版を条件にし、外れたら読み直して当て直す(3 回まで) */
-function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcome): Promise<Written> {
+/**
+ * フローを更新して書く。読んだときの版を条件にし、外れたら読み直して当て直す(3 回まで)。
+ * only を渡すと、接続先がそのファイルのときだけ書く
+ */
+function commit($: EngineInterface, change: (flow: Flow, ctx: Context) => Outcome, only?: string): Promise<Written> {
   return serial(async () => {
     const view = await read($, stView)
     if (view.kind !== 'connected') return { ok: false, reason: 'フローに接続していません。/flow で接続する' }
+    if (only !== undefined && view.file !== only) return { ok: false, reason: `接続先が ${only} から変わりました` }
     const root = await read($, stRoot)
     const path = abs(root, view.file)
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -616,10 +622,13 @@ async function handleSet($: EngineInterface, e: Record<string, unknown>) {
   }
   const ctx = await ctxOf($)
   const split = input.split
+  let originFile: string | undefined
   if (split !== undefined) {
     // 新しいファイルを作る前に、元の枝が終わっていない枝かを確認する
     const origin = await serial(() => reload($))
     if (!origin) return refused($, 'split は、元のフローに接続しているときに使う')
+    const now = await read($, stView)
+    originFile = now.kind === 'connected' ? now.file : undefined
     const check = splitBranch(origin, split, name, ctx)
     if (!check.ok) return refused($, check.reason, origin)
   }
@@ -629,7 +638,7 @@ async function handleSet($: EngineInterface, e: Record<string, unknown>) {
   const written = await $.fs.write(abs(root, file), writeFlow(made.flow), { ifVersion: 0 })
   if (!written.isSet) return refused($, `同じ名前のフロー ${file} があります`)
   if (split !== undefined) {
-    const ended = await commit($, (flow, now) => splitBranch(flow, split, name, now))
+    const ended = await commit($, (flow, now) => splitBranch(flow, split, name, now), originFile)
     if (!ended.ok) return refused($, `${file} は作りましたが、元の枝 ${split} を見送りにできませんでした(${ended.reason})`, ended.flow)
     await declared($, ended.flow)
     return accepted($, ended.flow, `${file} を作り、元の枝 ${split} を見送りにしました。このセッションの接続は元のフローのままです。`)
@@ -717,6 +726,8 @@ async function writePageAt($: EngineInterface, base: string, req: PageRequest): 
   const html = `${dir}/flow.html`
   const path = `${dir}/flow.data.js`
   for (let attempt = 0; attempt < 4; attempt += 1) {
+    // 枠の版は中身より先に取る(中身を読んだ後に、ほかのセッションが新しい枠を書いていたら、版が外れて書かない)
+    const frameStat = await $.fs.stat(html).catch(() => undefined)
     // 書く直前に毎回確かめる。無いときに書くと、消したページのフォルダが作り直されるため
     const stat = await $.fs.stat(path).catch(() => undefined)
     if (stat === undefined && !req.create) return { kind: 'skipped' }
@@ -730,7 +741,7 @@ async function writePageAt($: EngineInterface, base: string, req: PageRequest): 
     if (req.flow && (req.flow.replace || !body)) {
       // 古い写しで、ほかのセッションが書いた新しい図を戻さない(新しい内容は 3 秒おきの読み直しが拾う)
       const flowStat = await $.fs.stat(abs(req.root, req.file)).catch(() => undefined)
-      const fresh = req.flow.version === undefined || flowStat?.version === undefined || flowStat.version === req.flow.version
+      const fresh = flowStat !== undefined && (req.flow.version === undefined || flowStat.version === undefined || flowStat.version === req.flow.version)
       if (fresh || (!existing && !isOutdated)) body = pageBody(req.flow.flow, req.root, req.file)
     }
     if (!body) return { kind: 'skipped' }
@@ -751,7 +762,6 @@ async function writePageAt($: EngineInterface, base: string, req: PageRequest): 
       current: body.current,
       working,
     }
-    const frameStat = await $.fs.stat(html).catch(() => undefined)
     const needsFrame = frameStat === undefined || !existing || existing.frame < FRAME_VERSION
     if (!needsFrame && existing && sameData(existing, next)) return { kind: 'same', html }
     if (needsFrame) {
@@ -931,9 +941,15 @@ async function afterTurn($: EngineInterface): Promise<void> {
   await update($, stMarkedTurn, () => false)
   await update($, stTurns, n => (marked ? 0 : n + 1))
   await serial(() => reload($))
-  if (!(await isDetecting($))) return
+  if (!(await isDetecting($))) {
+    await update($, stMoved, () => false)
+    return
+  }
   const files = await snapshot($)
+  // 取れなかったときは、現在地が変わったことも次のターンに持ち越す(拾う範囲が、前に取れたときからになるため)
   if (!files) return
+  const moved = await read($, stMoved)
+  await update($, stMoved, () => false)
   if (!(await read($, stBaselineReady))) {
     await update($, stBaseline, () => files)
     await update($, stBaselineReady, () => true)
@@ -944,7 +960,7 @@ async function afterTurn($: EngineInterface): Promise<void> {
   const found = newArtifacts(baseline, files, await detectOptions($), picked)
   await update($, stPicked, () => [])
   const artifacts = found.map(path => ({ path }))
-  const recorded = (await read($, stMoved)) ? await askFound($, artifacts) : await attachFound($, artifacts)
+  const recorded = moved ? await askFound($, artifacts) : await attachFound($, artifacts)
   await update($, stBaseline, () => (recorded ? files : files.filter(f => !found.includes(f))))
 }
 
@@ -1106,7 +1122,6 @@ export const register: Register = (on, options) => {
 
   on('turn.start', async ($, e, next) => {
     const view = await read($, stView)
-    if (e.agentId === undefined) await update($, stMoved, () => false)
     if (e.agentId === undefined && view.kind === 'connected') {
       await update($, stWorking, () => true)
       // フックの答えを待たせない(待つと最初のリクエストが遅れる)

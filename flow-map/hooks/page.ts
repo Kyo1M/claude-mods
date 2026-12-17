@@ -449,19 +449,19 @@ button:hover { border-color: var(--accent); }
 .run { border-bottom: 2px solid var(--done); height: 34px; }
 .turn { width: 23px; height: 34px; border-bottom: 2px solid var(--done); border-right: 2px solid var(--done); border-bottom-right-radius: 8px; }
 .thru { margin-left: 21px; border-left: 2px solid var(--done); }
-.goal { border: 2px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 10px 12px; width: 230px; }
+.goal { overflow-wrap: anywhere; border: 2px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 10px 12px; width: 230px; }
 .goal small { color: var(--dim); display: block; }
 .goal b { font-size: 15px; }
 .goal.achieved { border-color: var(--done); }
 .goal.achieved small:first-child, .goal.achieved b { color: var(--done); }
-.box { background: var(--panel); border: 1.5px solid var(--gray); border-radius: 10px; cursor: pointer; }
+.box { overflow-wrap: anywhere; background: var(--panel); border: 1.5px solid var(--gray); border-radius: 10px; cursor: pointer; }
 .box.selected { outline: 2px solid var(--text); outline-offset: 2px; }
 .step.s-done { border-color: var(--done); }
 .step.s-doing { border-color: var(--accent); }
 .box.current { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
 .head { display: flex; gap: 6px; align-items: baseline; padding: 8px 10px; font-weight: 600; }
-.head .title { flex: 1; }
-.head .count { color: var(--dim); font-weight: 400; font-size: 12px; }
+.head .title { flex: 1; min-width: 0; }
+.head .count { white-space: nowrap; color: var(--dim); font-weight: 400; font-size: 12px; }
 .body { border-top: 1px solid var(--line); padding: 6px 10px 8px; }
 ul.items { list-style: none; margin: 0; padding: 0; }
 ul.items li { display: flex; gap: 6px; padding: 3px 0; }

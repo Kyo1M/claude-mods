@@ -83,12 +83,12 @@ export const PLACE_TTL_MS = 12 * 60 * 60 * 1000
 
 export type SessionPlace = { session: string; label: string; place: Place; at: number }
 
-/** 現在地の行が進行中のセッション(sessions の順)。at は最後の申告の時刻(ミリ秒) */
+/** 現在地の行が進行中のセッション(sessions の順)。at は最後の申告の時刻(ミリ秒)。まだ申告が無ければ 0 */
 export function sessionPlaces(flow: Flow): SessionPlace[] {
   return flow.sessions.flatMap((s, index) => {
     const place = s.current ? placeOf(flow, s.current) : undefined
-    const at = Date.parse(lastDeclaredAt(flow, s.id) ?? '')
-    return place?.row.status === 'doing' && !Number.isNaN(at) ? [{ session: s.id, label: `S${index + 1}`, place, at }] : []
+    const at = Date.parse(lastDeclaredAt(flow, s.id) ?? '') || 0
+    return place?.row.status === 'doing' ? [{ session: s.id, label: `S${index + 1}`, place, at }] : []
   })
 }
 

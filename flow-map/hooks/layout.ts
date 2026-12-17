@@ -170,6 +170,16 @@ export function wrapHanging(text: string, first: number, width: number): string[
   return [head, ...rest.map(line => `  ${line}`)]
 }
 
+/** 並べた印を、width 桁(前の空白を含む)に入る分だけにし、残りの数を +N で出す */
+export function fitMarks(labels: readonly string[], width: number): string {
+  for (let shown = labels.length; shown > 0; shown -= 1) {
+    const left = labels.length - shown
+    const text = [...labels.slice(0, shown), ...(left > 0 ? [`+${left}`] : [])].join(' ')
+    if (displayWidth(text) + 1 <= width) return text
+  }
+  return labels.length === 1 ? (labels[0] ?? '') : `+${labels.length}`
+}
+
 /** 幅に合わせて切り、足りない分を空白で埋める */
 export function fitTo(text: string, width: number): string {
   const cut = truncateToWidth(text, width)
@@ -218,15 +228,16 @@ function putBox(layout: Layout, model: GraphModel, box: GraphBox, x: number, top
       y += 1
     })
   }
-  const marks = (text: string | undefined) => (text ? [{ text, fg: COLOR.accent }] : [])
+  /** セッションの印。使う桁(used)を除いて、文に 8 桁を残して入る分だけ出し、残りは +N にする */
+  const marks = (text: string | undefined, used: number) => (text ? [{ text: fitMarks(text.split(' '), inner - 8 - used), fg: COLOR.accent }] : [])
 
-  rows(`${style.mark} ${box.title}`, [...(box.count ? [{ text: box.count, fg: COLOR.gray }] : []), ...marks(box.marks)], style.color, box.status === 'doing', box.id)
+  rows(`${style.mark} ${box.title}`, [...(box.count ? [{ text: box.count, fg: COLOR.gray }] : []), ...marks(box.marks, box.count ? displayWidth(box.count) + 1 : 0)], style.color, box.status === 'doing', box.id)
   if (box.lines.length > 0) {
     put(layout, x, y, hLine(w, '├', '┤'), border.fg, border.bold)
     y += 1
     for (const line of box.lines) {
       const bold = line.id !== undefined && (glow.has(line.id) || line.id === model.row)
-      rows(line.text, [...marks(line.marks), ...(line.arrow ? [{ text: '↳', fg: COLOR.amber }] : [])], style.lineColor(line), bold, line.id)
+      rows(line.text, [...marks(line.marks, line.arrow ? 2 : 0), ...(line.arrow ? [{ text: '↳', fg: COLOR.amber }] : [])], style.lineColor(line), bold, line.id)
     }
   }
   put(layout, x, y, hLine(w, '╰', '╯'), border.fg, border.bold)
