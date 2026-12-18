@@ -70,7 +70,7 @@ export function truncateToWidth(text: string, width: number): string {
 }
 
 /**
- * 桁数で折り返す。1 行目は first 桁、2 行目からは rest 桁。
+ * 桁数で折り返す。1 行目は first 桁、2 行目からは rest 桁。文の中の改行は空白にする。
  * 英数字の語の途中で折り返すときは、その行に空白があれば空白で折り返す。折り返した行の頭の空白は落とす
  */
 export function wrapToWidth(text: string, first: number, rest: number): string[] {
@@ -78,13 +78,15 @@ export function wrapToWidth(text: string, first: number, rest: number): string[]
   let line = ''
   let used = 0
   const limit = () => Math.max(1, lines.length === 0 ? first : rest)
-  for (const ch of text) {
+  for (const ch of text.replace(/\s*\n\s*/g, ' ')) {
     const w = charWidth(ch.codePointAt(0) ?? 0)
     if (w > 0 && used + w > limit() && line !== '') {
       let carry = ''
       const space = line.lastIndexOf(' ')
-      if (/[!-~]/.test(ch) && space > 0 && /^[!-~]+$/.test(line.slice(space + 1))) {
-        carry = line.slice(space + 1)
+      const word = line.slice(space + 1)
+      // 送った語が次の行に収まらないときは、語の途中で折り返す(送ると行の幅を超えるため)
+      if (/[!-~]/.test(ch) && space > 0 && /^[!-~]+$/.test(word) && displayWidth(word) + w <= Math.max(1, rest)) {
+        carry = word
         line = line.slice(0, space)
       }
       lines.push(line.replace(/ +$/, ''))

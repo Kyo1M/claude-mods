@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bandCenter, displayWidth, mix, shimmerRuns, truncateToWidth } from './shimmer'
+import { bandCenter, displayWidth, mix, shimmerRuns, truncateToWidth, wrapToWidth } from './shimmer'
 
 const OPTIONS = { base: '#000000', highlight: '#ffffff', framesPerCycle: 16, halfWidth: 3 }
 
@@ -65,4 +65,14 @@ test('U+1F000 より前の絵文字(✅ ⭐ ⚡ ❌ ⏳)と 🟢 🆕 を 2 桁�
   expect(displayWidth('✅⭐⚡❌⏳')).toBe(10)
   expect(displayWidth('🟢🆕')).toBe(4)
   expect(displayWidth('✓○◐╭─│')).toBe(6)
+})
+
+test('折り返しても文字が欠けず、どの行も幅を超えない。長い英数字の語は途中で折り返す', () => {
+  for (const text of ['◐ abcdefghijklmno', '◐ abcdefghijklmnopqrstuvwxyz0123456789', 'a long-title-with-many-words here', '離職率 trend of 2025']) {
+    const lines = wrapToWidth(text, 16, 14)
+    lines.forEach((line, i) => expect(displayWidth(line)).toBeLessThanOrEqual(i === 0 ? 16 : 14))
+    expect(lines.join('').replaceAll(' ', '')).toBe(text.replaceAll(' ', ''))
+  }
+  expect(wrapToWidth('1行目\n 2行目', 20, 20)).toEqual(['1行目 2行目'])
+  expect(wrapToWidth('trend of store', 10, 10)).toEqual(['trend of', 'store'])
 })
